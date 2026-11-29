@@ -1,6 +1,13 @@
 # RECONSTRUCTION OPTIONS
 
-These switches make captures of real homes hold together better. Every one is **off by default**, so existing runs reproduce exactly. Turn them on per capture, or per Kaggle run with environment variables.
+These switches make captures of real homes hold together better. Every one is **off by default**, so existing runs reproduce exactly. Turn them on per capture with the stage flags below, or per Kaggle run with `push_video.ps1` options:
+
+```powershell
+powershell -File kaggle\tools\push_video.ps1 -Video D:\home.mp4 -Name home -Splat -Watch `
+    -Features disk_lightglue -Floor lowest -CleanSplat -Ceiling 2.6
+```
+
+Kaggle script notebooks don't receive environment variables from your machine. `push_video.ps1` therefore writes the chosen settings into the staged copy of each notebook, replacing the `# @@NM_SETTINGS@@` marker. The script prints the settings it used (`settings NM_FEATURES=…`) before uploading. Notebooks pushed any other way keep the defaults.
 
 | Problem you see | Switch | Stage |
 |---|---|---|
@@ -27,7 +34,7 @@ Practical details:
 - The shared single camera is set up exactly as on the SIFT path.
 - `sfm_report.json` records which path ran and how many pairs matched.
 - It needs `torch` and `kornia` (Apache-2.0). The weights download on first use.
-- The Kaggle pipeline kernel installs kornia on demand when `NM_FEATURES=disk_lightglue`.
+- On Kaggle (`-Features disk_lightglue`), the pipeline notebook installs kornia if it's missing.
 
 Check run (CPU, synthetic ray-cast room, 60 frames, 640×480):
 
@@ -48,7 +55,7 @@ The default rule picks the horizontal plane with the most points. In a sparse be
 2. It keeps the ones that are well supported (at least 20 % of the strongest) and plausibly below the cameras.
 3. It picks the **lowest** of them.
 
-`nav_report.json` says how many higher surfaces were ignored. Kaggle: `NM_FLOOR=lowest`.
+`nav_report.json` says how many higher surfaces were ignored. On Kaggle, `-Floor lowest` applies to both notebooks, including the GPU one that rebuilds the nav map from the dense depth cloud. That rebuilt map is the one that ships.
 
 ## Splat clean-up
 
@@ -63,7 +70,7 @@ python -m namma.cli splat-convert splat.ply web/splat.splat \
 | floaters | isolated blobs in mid-air | mean distance to the 16 nearest neighbours > mean + `--floater-sigma` × std |
 | outside | anything under the floor, above `--ceiling`, or more than 0.5 m off the nav grid | evaluated in the nav frame via `nav.json`'s `align` |
 
-The rules run in that order, and each count in `splat_convert_report.json` (`dropped_needles`, `dropped_floaters`, `dropped_outside`) only includes what the earlier rules left, so the numbers add up. Kaggle: `NM_SPLAT_CLEAN=1`, plus `NM_CEILING=<metres>` if it isn't 2.7.
+The rules run in that order, and each count in `splat_convert_report.json` (`dropped_needles`, `dropped_floaters`, `dropped_outside`) only includes what the earlier rules left, so the numbers add up. On Kaggle, use `-CleanSplat`, plus `-Ceiling <metres>` if the ceiling isn't 2.7 m.
 
 ## Depth model and licences
 

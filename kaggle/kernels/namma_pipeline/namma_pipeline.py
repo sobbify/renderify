@@ -18,6 +18,9 @@ import time
 import traceback
 from pathlib import Path
 
+# @@NM_SETTINGS@@ -- kaggle/tools/push_video.ps1 replaces this line with the
+# run's settings (os.environ.setdefault("NM_...", ...)). Left as is, defaults apply.
+
 INPUT = Path("/kaggle/input")
 WORK = Path("/kaggle/working")          
 SCRATCH = Path("/tmp/namma")            
