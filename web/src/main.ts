@@ -17,6 +17,11 @@ import { Costmap } from './nav';
 import { Sandbox } from './sandbox';
 import { SplatLayer } from './splat';
 import { Viewer } from './viewer';
+import { ArView, loadAnchors } from './ar';
+import { loadPois } from './pois';
+import { mountSpacePicker } from './spaces';
+import { Wayfinding } from './wayfinding';
+import './wayfinding.css';
 
 const params = new URLSearchParams(location.search);
 const CAPTURE = params.get('capture') ?? 'eyefultower-apartment';
@@ -83,6 +88,8 @@ async function boot(): Promise<void> {
   subtitle.textContent = `${PRODUCT_NAME} · ${PRODUCT_TAGLINE} · fetching ${CAPTURE}…`;
   const [nav, meta] = await Promise.all([loadNav(BASE), loadMeta()]);
   const grid = await decodeGrid(nav.grid);
+  // Optional wayfinding artifacts: missing files simply mean no points / no anchors.
+  const [bundlePois, anchors] = await Promise.all([loadPois(BASE), loadAnchors(BASE)]);
   const costmap = new Costmap(nav, grid);
 
   const viewer = new Viewer(canvas, INITIAL_SCALE);
@@ -95,24 +102,41 @@ async function boot(): Promise<void> {
   const nPoints = cloud ? viewer.addPointCloud(cloud.positions, cloud.colors) : 0;
 
                                                                           
+  // Progressive loading: the point cloud is walkable immediately, the splat
+  // streams in the background and takes over rendering once it has landed.
+  // ?wait=1 restores the old behaviour (block until the splat is ready).
   let splat: SplatLayer | null = null;
+  let splatState: 'none' | 'streaming' | 'ready' | 'failed' = 'none';
+  let splatTask: Promise<void> | null = null;
   if (meta.splat?.present) {
     try {
-      subtitle.textContent = `${CAPTURE} · loading splat…`;
-      splat = new SplatLayer(viewer.renderer, viewer.scene, viewer.camera, {
+      const layer = new SplatLayer(viewer.renderer, viewer.scene, viewer.camera, {
         alphaThreshold: SPLAT_ALPHA,
         maxScreenSpaceSplatSize: SPLAT_MAX_PX,
       });
       const rotation = meta.splat?.rotation_xyz_deg?.map((degrees) => degrees * Math.PI / 180) as
         [number, number, number] | undefined;
-      await splat.load(`${BASE}/${meta.splat?.file ?? 'splat.splat'}`, nav, rotation ?? [0, 0, 0]);
-      viewer.setPointsVisible(false);                                                
-      viewer.setTrajectoryVisible(false);                                                  
-      viewer.setDebugVisible(false);                                                  
+      splatState = 'streaming';
+      splatTask = layer.load(`${BASE}/${meta.splat?.file ?? 'splat.splat'}`, nav, rotation ?? [0, 0, 0])
+        .then(() => {
+          splat = layer;
+          splatState = 'ready';
+          viewer.setPointsVisible(false);
+          viewer.setTrajectoryVisible(false);
+          viewer.setDebugVisible(false);
+        })
+        .catch((err) => {
+          console.warn('splat load failed, staying on points:', err);
+          splatState = 'failed';
+        });
     } catch (err) {
-      console.warn('splat load failed, falling back to points:', err);
-      splat = null;
+      console.warn('splat init failed, staying on points:', err);
+      splatState = 'failed';
     }
+  }
+  if (splatTask && params.get('wait') === '1') {
+    subtitle.textContent = `${CAPTURE} · loading splat…`;
+    await splatTask;
   }
 
   const spawnParam = new URLSearchParams(location.search).get('t');
@@ -120,6 +144,25 @@ async function boot(): Promise<void> {
   const controls = new WalkControls(canvas, viewer.camera, costmap, spawn);
   const minimap = new Minimap(minimapCanvas, nav,
     { w: costmap.w, h: costmap.h, data: costmap.data });
+  // Plan from above: the scan itself, ceiling cut a little above eye height.
+  if (cloud && params.get('plan') !== 'grid') {
+    const camZ = nav.cam_height_units * (nav.scale_m_per_unit || 1);
+    minimap.setTopView(cloud.positions, cloud.colors, Math.min(2.1, Math.max(1.2, camZ + 0.35)));
+  }
+  const planLabel = mapWrap.querySelector('.panel-label');
+  if (planLabel && minimap.hasTopView) {
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.id = 'plan-mode';
+    const sync = () => { toggle.textContent = minimap.mode === 'top' ? 'TOP VIEW' : 'GRID'; };
+    toggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      minimap.mode = minimap.mode === 'top' ? 'grid' : 'top';
+      sync();
+    });
+    sync();
+    planLabel.append(toggle);
+  }
 
                                                                          
                                                                            
@@ -131,6 +174,7 @@ async function boot(): Promise<void> {
     ? [nav.trajectory[nav.trajectory.length - 1][0], nav.trajectory[nav.trajectory.length - 1][1]]
     : null;
   let routeGoal: [number, number] | null = null;
+  let wayfinding: Wayfinding | null = null;
   let routeLabel = '';
 
   function clearRoute(): void {
@@ -176,6 +220,7 @@ async function boot(): Promise<void> {
   }
 
   function setRouteGoal(goal: [number, number] | null): void {
+    if (goal) wayfinding?.stop(false);   // the sandbox route takes over the route line
     routeGoal = goal;
     refreshRoute();
   }
@@ -186,13 +231,14 @@ async function boot(): Promise<void> {
     canvas,
     costmap,
     nav,
-    splat,
+    get splat() { return splat; },   // the splat may arrive after the sandbox is built
     capture: CAPTURE,
     getPlayer: () => controls.position,
     onChange: () => {
       minimap.setProps(sandbox.transforms());
       if (legendProp) legendProp.style.display = sandbox.isEnabled ? 'inline-flex' : 'none';
       refreshRoute();
+      wayfinding?.refresh();               // props moved: replan any active navigation
     },
   });
 
@@ -202,6 +248,18 @@ async function boot(): Promise<void> {
   });
   if (params.has('route') && routeEnd) setRouteGoal(routeEnd);
   if (sandbox.autoEnable) sandbox.setEnabled(true);
+
+  wayfinding = new Wayfinding({
+    viewer, minimap, minimapCanvas, costmap, nav, controls, canvas,
+    capture: CAPTURE,
+    bundlePois,
+    onTakeRoute: () => { if (routeGoal) setRouteGoal(null); },
+    isSandboxActive: () => sandbox.isEnabled,
+  });
+  const ar = new ArView({ wayfinding, controls, costmap, capture: CAPTURE, anchors });
+  ar.applyDeepLinks(params);
+  void mountSpacePicker(wayfinding.bar, CAPTURE, import.meta.env.BASE_URL);
+  wayfinding.applyDeepLinks(params);
 
   document.addEventListener('pointerlockchange', () => {
     const locked = document.pointerLockElement === canvas;
@@ -226,6 +284,7 @@ async function boot(): Promise<void> {
 
   function statLine(): string {
     const parts = [`${CAPTURE}`];
+    if (splatState === 'streaming') parts.push('streaming splat…');
     if (splat?.loaded) {
       parts.push(meta.splat?.gaussians ? `splat ${(meta.splat.gaussians / 1e6).toFixed(2)}M` : 'splat');
     } else if (nPoints) {
@@ -234,6 +293,7 @@ async function boot(): Promise<void> {
     parts.push(`${walkable} m² walkable`);
     if (sandbox.isEnabled) parts.push(`sandbox ${sandbox.propCount}`);
     if (routeLabel) parts.push(routeLabel);
+    if (wayfinding?.statusLabel) parts.push(wayfinding.statusLabel);
     if (!CLEAN) parts.push(`${fps.toFixed(0)} fps`);
     if (meta.qa_overall) parts.push(`QA ${meta.qa_overall}`);
     return parts.join(' · ');
@@ -248,6 +308,8 @@ async function boot(): Promise<void> {
     fps = fps ? fps * 0.92 + Math.min(240, 1 / rawDt) * 0.08 : 60;
 
     controls.update(dt);
+    wayfinding?.update(dt);
+    ar.update(dt);
     sandbox.update(dt);
     if (splat?.loaded) {
       splat.update();

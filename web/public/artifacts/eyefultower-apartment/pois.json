@@ -1,0 +1,163 @@
+{
+  "version": 1,
+  "capture": "eyefultower-apartment",
+  "pois": [
+    {
+      "id": "walk-start",
+      "name": "Walk start",
+      "category": "room",
+      "position": [
+        -4.0,
+        2.8
+      ],
+      "description": "Where the reference walk begins.",
+      "aliases": [
+        "entrance",
+        "start"
+      ],
+      "height": 1.2,
+      "view": {
+        "at": [
+          -3.943,
+          2.087
+        ]
+      },
+      "approach_m": 0.72
+    },
+    {
+      "id": "long-counter",
+      "name": "Long counter",
+      "category": "furniture",
+      "position": [
+        -2.5,
+        2.4
+      ],
+      "room": "Living",
+      "description": "Waist-high block along the north wall.",
+      "aliases": [
+        "worktop",
+        "bench"
+      ],
+      "height": 1.2,
+      "view": {
+        "at": [
+          -2.943,
+          3.087
+        ]
+      },
+      "approach_m": 0.82
+    },
+    {
+      "id": "wall-cabinets",
+      "name": "Wall cabinets",
+      "category": "storage",
+      "position": [
+        2.1,
+        0.9
+      ],
+      "room": "Kitchen",
+      "description": "Full-height cabinet run on the east wall.",
+      "aliases": [
+        "cupboards",
+        "cabinet"
+      ],
+      "height": 1.2,
+      "view": {
+        "at": [
+          2.057,
+          0.087
+        ]
+      },
+      "approach_m": 0.81
+    },
+    {
+      "id": "pendant-lights",
+      "name": "Pendant lights",
+      "category": "fixture",
+      "position": [
+        0.65,
+        -2.5
+      ],
+      "room": "Dining",
+      "description": "Two round pendants hanging over the south room.",
+      "aliases": [
+        "lamps",
+        "lights"
+      ],
+      "height": 1.9,
+      "view": {
+        "at": [
+          1.057,
+          -1.913
+        ]
+      },
+      "approach_m": 0.71
+    },
+    {
+      "id": "centre-partition",
+      "name": "Centre partition",
+      "category": "fixture",
+      "position": [
+        -1.85,
+        -1.4
+      ],
+      "description": "Free-standing partition between the two halves.",
+      "aliases": [
+        "divider",
+        "wall"
+      ],
+      "height": 1.2,
+      "view": {
+        "at": [
+          -0.943,
+          -0.913
+        ]
+      },
+      "approach_m": 1.03
+    },
+    {
+      "id": "south-west-nook",
+      "name": "South-west nook",
+      "category": "room",
+      "position": [
+        -4.1,
+        -3.9
+      ],
+      "description": "Small corner off the south-west side.",
+      "aliases": [
+        "corner",
+        "nook"
+      ],
+      "height": 1.2,
+      "view": {
+        "at": [
+          -3.943,
+          -2.913
+        ]
+      },
+      "approach_m": 1.0
+    },
+    {
+      "id": "walk-end",
+      "name": "Walk end",
+      "category": "room",
+      "position": [
+        1.8,
+        2.2
+      ],
+      "description": "Where the reference walk finishes.",
+      "aliases": [
+        "finish",
+        "end"
+      ],
+      "height": 1.2,
+      "view": {
+        "at": [
+          1.057,
+          2.087
+        ]
+      },
+      "approach_m": 0.75
+    }
+  ]
+}

@@ -18,6 +18,9 @@ import time
 import traceback
 from pathlib import Path
 
+# @@NM_SETTINGS@@ -- kaggle/tools/push_video.ps1 replaces this line with the
+# run's settings (os.environ.setdefault("NM_...", ...)). Left as is, defaults apply.
+
 INPUT = Path("/kaggle/input")
 WORK = Path("/kaggle/working")          
 SCRATCH = Path("/tmp/namma")            
@@ -26,6 +29,11 @@ CODE = SCRATCH / "code"
 RUN = SCRATCH / "runs" / "capture_v1"
 TARGET_RATE = os.environ.get("NM_TARGET_RATE", "2.5")
 MAX_WIDTH = os.environ.get("NM_MAX_W", "1600")
+# Optional quality switches (defaults keep the original behaviour):
+#   NM_FEATURES=disk_lightglue   learned SfM features (installs kornia if missing)
+#   NM_FLOOR=lowest              floor = lowest supported horizontal plane (ignores beds/tables)
+FEATURES = os.environ.get("NM_FEATURES", "sift")
+FLOOR = os.environ.get("NM_FLOOR", "largest")
 
 
 def log(msg: str) -> None:
@@ -141,8 +149,13 @@ def main() -> None:
         video = find_video()
         run_stage(["frames", str(video), str(RUN), "--target-rate", TARGET_RATE,
                    "--max-width", MAX_WIDTH])
-        run_stage(["sfm", str(RUN)])
-        run_stage(["geometry", str(RUN)])
+        if FEATURES == "disk_lightglue":
+            try:
+                import kornia  # noqa: F401
+            except ImportError:
+                subprocess.run([sys.executable, "-m", "pip", "install", "-q", "kornia"], check=False)
+        run_stage(["sfm", str(RUN), "--features", FEATURES])
+        run_stage(["geometry", str(RUN), "--floor", FLOOR])
         run_stage(["qa", str(RUN)])
         run_stage(["package", str(RUN)])
     except BaseException:  

@@ -1,0 +1,18 @@
+{
+  "pois": [
+    {"name": "Walk start", "category": "room", "frame": 0, "aliases": ["entrance", "start"],
+     "description": "Where the reference walk begins."},
+    {"name": "Long counter", "category": "furniture", "position": [-2.5, 2.4], "room": "Living",
+     "aliases": ["worktop", "bench"], "description": "Waist-high block along the north wall."},
+    {"name": "Wall cabinets", "category": "storage", "position": [2.1, 0.9], "room": "Kitchen",
+     "aliases": ["cupboards", "cabinet"], "description": "Full-height cabinet run on the east wall."},
+    {"name": "Pendant lights", "category": "fixture", "position": [0.65, -2.5], "height": 1.9, "room": "Dining",
+     "aliases": ["lamps", "lights"], "description": "Two round pendants hanging over the south room."},
+    {"name": "Centre partition", "category": "fixture", "position": [-1.85, -1.4],
+     "aliases": ["divider", "wall"], "description": "Free-standing partition between the two halves."},
+    {"name": "South-west nook", "category": "room", "position": [-4.1, -3.9],
+     "aliases": ["corner", "nook"], "description": "Small corner off the south-west side."},
+    {"name": "Walk end", "category": "room", "frame": 89, "aliases": ["finish", "end"],
+     "description": "Where the reference walk finishes."}
+  ]
+}

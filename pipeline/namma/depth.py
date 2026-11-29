@@ -28,6 +28,19 @@ import cv2
 import numpy as np
 
 MODEL_ID = "depth-anything/Depth-Anything-V2-Metric-Indoor-Large-hf"
+# Model choice can be overridden with NAMMA_DEPTH_MODEL (or `depth --model`).
+# Licences differ: the Small metric-indoor checkpoint is Apache-2.0; the Base
+# and Large checkpoints are CC-BY-NC-4.0 (non-commercial). Pick Small for any
+# commercial deployment.
+DEPTH_MODELS = {
+    "small": "depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf",
+    "base": "depth-anything/Depth-Anything-V2-Metric-Indoor-Base-hf",
+    "large": "depth-anything/Depth-Anything-V2-Metric-Indoor-Large-hf",
+}
+DEPTH_MODEL_LICENSE = {"small": "Apache-2.0", "base": "CC-BY-NC-4.0", "large": "CC-BY-NC-4.0"}
+import os as _os
+MODEL_ID = DEPTH_MODELS.get(_os.environ.get("NAMMA_DEPTH_MODEL", "").lower(),
+                            _os.environ.get("NAMMA_DEPTH_MODEL") or MODEL_ID)
 DEPTH_MAX_M = 12.0     
 DEPTH_MIN_M = 0.15
 PIXEL_STRIDE = 3       
@@ -222,7 +235,7 @@ def run_depth(capture_dir: Path) -> DepthReport:
     out = capture_dir / "depth"
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    report = DepthReport()
+    report = DepthReport(model=MODEL_ID)
 
     scale, n_samples, mad = estimate_scale(capture_dir)
     report.scale_m_per_unit = round(scale, 6)

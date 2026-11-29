@@ -1,0 +1,14 @@
+{
+  "stage": "pois",
+  "time": "2026-11-29 12:12:08",
+  "pois_in": 7,
+  "pois_out": 7,
+  "warnings": [],
+  "errors": [],
+  "categories": {
+    "room": 3,
+    "furniture": 1,
+    "storage": 1,
+    "fixture": 2
+  }
+}

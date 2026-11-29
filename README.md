@@ -50,7 +50,37 @@ https://<owner>.github.io/<repository>/?capture=eyefultower-apartment
 
 Replace `<owner>` and `<repository>` with the GitHub repository coordinates. Any additional bundle can be opened by changing the `capture` query parameter to its directory name. Because the viewer uses relative asset paths, it works both at a repository Pages URL and at a custom domain.
 
-Useful query switches include `?t=<trajectory-index>`, `?route`, `?sandbox=1`, `?clean`, and `?scale=<0..1>`. Touch devices use a left-side walk stick and right-side look gesture.
+Useful query switches include `?t=<trajectory-index>`, `?route`, `?sandbox=1`, `?clean`, and `?scale=<0..1>`, plus the wayfinding links `?poi=<id>`, `?nav=<id>`, `?q=<text>` and `?anchor=<id>`. Touch devices use a left-side walk stick and right-side look gesture.
+
+## Wayfinding
+
+The viewer can find places and walk you to them. Press `/` to search named points: typos and partial words are fine. Each result opens a card with **JUMP HERE** (`J`) and **NAVIGATE** (`N`). Navigation draws an obstacle-aware route and gives live directions such as *TURN LEFT IN 3.5 M · BY FRIDGE*, with distance left and an ETA. It replans when you wander off the route or when sandbox props block the way.
+
+Other ways to pick a destination:
+
+- Click an empty spot on the plan to route to a pin.
+- Press `E` to tag your own points, then export them as `pois.json`.
+
+`V` opens an AR preview: scan a printed anchor sign and a floor arrow guides you on your phone.
+
+Points, anchor signs and fast-motion QA are produced by three pipeline stages: `namma pois`, `namma anchors` and `namma motion`. Deep links `?poi=`, `?nav=`, `?q=` and `?anchor=` open straight into a point, a route, a search or a sign. Full details are in [`docs/wayfinding.md`](docs/wayfinding.md).
+
+Try it on the sample: `?capture=eyefultower-apartment&nav=south-west-nook`, then press `F` to auto-walk the route.
+
+The plan is drawn from the scan itself, seen from above with the ceiling cut away. The **TOP VIEW / GRID** button switches it back to the walkable grid. The splat streams in the background while you already walk the point cloud (`?wait=1` keeps the old blocking load). With several spaces published, a picker in the toolbar switches between them. `tools/activate_capture.py` stages a bundle locally the same way the Pages workflow does.
+
+## Reconstruction options
+
+Four opt-in switches help with difficult homes. The defaults are unchanged.
+
+| Switch | What it does |
+|---|---|
+| `sfm --features disk_lightglue` | Learned DISK + LightGlue features, all Apache-2.0 |
+| `geometry --floor lowest` | Picks the real floor even when a bed or table is bigger |
+| `splat-convert --needle-ratio --floater-sigma --nav --ceiling` | Removes spikes, floaters and anything outside the room |
+| `depth --model small` | Uses the Apache-2.0 depth checkpoint |
+
+See [`docs/reconstruction-options.md`](docs/reconstruction-options.md) for details, a check run, and the licence matrix.
 
 ## Pipeline rule
 

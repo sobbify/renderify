@@ -25,6 +25,9 @@ import traceback
 import zipfile
 from pathlib import Path
 
+# @@NM_SETTINGS@@ -- kaggle/tools/push_video.ps1 replaces this line with the
+# run's settings (os.environ.setdefault("NM_...", ...)). Left as is, defaults apply.
+
 INPUT = Path("/kaggle/input")
 WORK = Path("/kaggle/working")          
 SCRATCH = Path("/tmp/namma")            
@@ -35,6 +38,9 @@ NS_OUT = SCRATCH / "ns"
 ITERS = os.environ.get("NM_ITERS", "25000")
 RES = os.environ.get("NM_RES", "1.0")   
 MAX_GAUSSIANS = os.environ.get("NM_MAX_GAUSSIANS", "1500000")
+# NM_FLOOR=lowest: floor = lowest supported horizontal plane (ignores beds/tables).
+# The nav map that ships is built here, from the dense depth cloud.
+FLOOR = os.environ.get("NM_FLOOR", "largest")
 
 
 def log(msg: str) -> None:
@@ -290,6 +296,14 @@ def convert(ply: Path) -> None:
     cmd = [sys.executable, "-m", "namma.cli", "splat-convert",
            str(ply), str(RUN / "splat" / "splat.splat"),
            "--max-gaussians", MAX_GAUSSIANS]
+    # NM_SPLAT_CLEAN=1 removes needles, floaters and anything outside the room
+    # before export. NM_CEILING: cut height in metres, or "auto" (default) to
+    # find the ceiling layer in the scan and cut just above it.
+    if os.environ.get("NM_SPLAT_CLEAN") == "1":
+        cmd += ["--needle-ratio", "10", "--floater-sigma", "3"]
+        nav = RUN / "nav" / "nav.json"
+        if nav.exists():
+            cmd += ["--nav", str(nav), "--ceiling", os.environ.get("NM_CEILING", "auto")]
     r = subprocess.run(cmd, cwd=CODE, env=env, capture_output=True, text=True, timeout=1800)
     log(f"splat-convert exit {r.returncode}")
     if r.returncode != 0:
@@ -339,10 +353,10 @@ def main() -> None:
         try:
             cloud = RUN / "depth" / "map.npz"
             if cloud.exists():
-                run_stage(["geometry", str(RUN), "--cloud", str(cloud)])
+                run_stage(["geometry", str(RUN), "--cloud", str(cloud), "--floor", FLOOR])
             else:
                 log("no depth map; geometry falls back to the sparse cloud")
-                run_stage(["geometry", str(RUN)])
+                run_stage(["geometry", str(RUN), "--floor", FLOOR])
         except BaseException:
             stage_errors["geometry"] = traceback.format_exc()
             log("GEOMETRY ERROR (training continues):\n" + stage_errors["geometry"])

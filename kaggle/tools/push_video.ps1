@@ -18,12 +18,49 @@ param(
     [switch]$Splat,
     [switch]$DryRun,
     [switch]$AllowPortrait,
-    [int]$TimeoutMinutes = 180
+    [int]$TimeoutMinutes = 180,
+    # Reconstruction options (docs/reconstruction-options.md). Defaults = original behaviour.
+    [ValidateSet('sift', 'disk_lightglue')][string]$Features = 'sift',
+    [ValidateSet('largest', 'lowest')][string]$Floor = 'largest',
+    [switch]$CleanSplat,
+    # Metres above the floor, or 'auto' to find the ceiling in the scan (used with -CleanSplat).
+    [ValidatePattern('^(auto|\d+(\.\d+)?)$')][string]$Ceiling = 'auto'
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\config.ps1')
 $env:PYTHONIOENCODING = 'utf-8'
 $env:PYTHONUTF8 = '1'
+
+# Settings travel to Kaggle inside the kernel file: Kaggle script kernels do
+# not receive environment variables from this machine, so the staged copy gets
+# os.environ.setdefault(...) lines in place of the kernel's @@NM_SETTINGS@@ marker.
+$NmSettings = [ordered]@{ NM_FEATURES = $Features; NM_FLOOR = $Floor }
+if ($CleanSplat) {
+    $NmSettings['NM_SPLAT_CLEAN'] = '1'
+    $NmSettings['NM_CEILING'] = $Ceiling.ToLowerInvariant()
+}
+
+function Copy-KernelWithSettings([string]$Source, [string]$DestDir, $Settings) {
+    $text = [System.IO.File]::ReadAllText($Source)
+    $lines = $text -split "`n"
+    $idx = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i].StartsWith('# @@NM_SETTINGS@@')) { $idx = $i; break }
+    }
+    if ($idx -lt 0) { throw "settings marker '# @@NM_SETTINGS@@' missing in $Source" }
+    $inject = @('# settings written by push_video.ps1')
+    foreach ($k in $Settings.Keys) {
+        $v = [string]$Settings[$k]
+        if ($v -notmatch '^[A-Za-z0-9_.\-]+$') { throw "unsafe setting value for ${k}: '$v'" }
+        $inject += "os.environ.setdefault(""$k"", ""$v"")"
+    }
+    $out = @()
+    if ($idx -gt 0) { $out += $lines[0..($idx - 1)] }
+    $out += $inject
+    if ($idx + 1 -lt $lines.Count) { $out += $lines[($idx + 1)..($lines.Count - 1)] }
+    $dest = Join-Path $DestDir ([IO.Path]::GetFileName($Source))
+    [System.IO.File]::WriteAllText($dest, ($out -join "`n"), (New-Object System.Text.UTF8Encoding($false)))
+}
 
 function Wait-DatasetReady([string]$Dataset, [int]$Minutes = 20) {
     Write-Host "waiting for $Dataset to be ready..."
@@ -106,6 +143,7 @@ Write-Host "video    $Video ($sizeMb MB)"
 Write-Host "dataset  $videoDataset"
 Write-Host "kernel   $kernelRef"
 if ($Splat) { Write-Host "splat    $splatRef (after CPU stage)" }
+Write-Host ("settings " + (($NmSettings.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' '))
 if ($DryRun) {
     Write-Host "dry run: would upload + push the kernels; no Kaggle calls made"
     return
@@ -152,7 +190,7 @@ Wait-DatasetReady $CodeDataset 10
 $kernelStage = Join-Path $NammaRoot "kaggle\staging\kernel_$($slug -replace '-', '_')"
 Remove-Item -Recurse -Force $kernelStage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $kernelStage | Out-Null
-Copy-Item (Join-Path $NammaRoot 'kaggle\kernels\namma_pipeline\namma_pipeline.py') $kernelStage -Force
+Copy-KernelWithSettings (Join-Path $NammaRoot 'kaggle\kernels\namma_pipeline\namma_pipeline.py') $kernelStage $NmSettings
 
 $kernelMeta = @"
 {
@@ -218,7 +256,7 @@ Wait-DatasetReady $captureDataset 20
 $splatStage = Join-Path $NammaRoot "kaggle\staging\splat_$($slug -replace '-', '_')"
 Remove-Item -Recurse -Force $splatStage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $splatStage | Out-Null
-Copy-Item (Join-Path $NammaRoot 'kaggle\kernels\namma_splat\namma_splat.py') $splatStage -Force
+Copy-KernelWithSettings (Join-Path $NammaRoot 'kaggle\kernels\namma_splat\namma_splat.py') $splatStage $NmSettings
 
 $splatMeta = @"
 {

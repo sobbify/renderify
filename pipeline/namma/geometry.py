@@ -180,7 +180,8 @@ def estimate_down_from_poses(poses_frames: list[dict]) -> np.ndarray:
 
 def align_scene(points: np.ndarray, cam_centers: np.ndarray, down: np.ndarray,
                 fixed_scale: float | None = None,
-                min_cam_z: float = 0.9, max_cam_z: float = 3.5):
+                min_cam_z: float = 0.9, max_cam_z: float = 3.5,
+                floor_rule: str = "largest"):
     """Find the floor plane (below cameras, normal = ±down) and build the aligned frame.
 
     Returns (R, origin, scale_units_per_m, floor_report) such that
@@ -213,6 +214,8 @@ def align_scene(points: np.ndarray, cam_centers: np.ndarray, down: np.ndarray,
     extent = float(np.linalg.norm(cam_centers.max(axis=0) - cam_centers.min(axis=0)))
     min_floor_drop = 1e-3 * max(extent, 1e-9)
 
+    if floor_rule == "lowest":
+        return _align_lowest_floor(points, cand, cam_mean, down, fixed_scale, min_floor_drop)
     best = None
     rng = np.random.default_rng(17)
     for _ in range(6):  
@@ -326,7 +329,74 @@ def footprint_outline(grid: np.ndarray, lo: np.ndarray, cell: float) -> list[lis
 
 
 
-def run_geometry(capture_dir: Path, cloud_path: Path | None = None) -> NavReport:
+FLOOR_PEEL_ROUNDS = 8
+FLOOR_MIN_SUPPORT = 0.2   # a floor candidate needs >= 20% of the best plane's inliers
+FLOOR_MAX_TILT = 0.85     # |normal . down| (about 32 degrees)
+
+
+def horizontal_planes(cand: np.ndarray, down: np.ndarray, rounds: int = FLOOR_PEEL_ROUNDS,
+                      min_points: int = 50, seed: int = 17) -> list[tuple[np.ndarray, float, int]]:
+    """Peel horizontal planes off the cloud one at a time (sequential RANSAC).
+
+    Each round fits the dominant plane among the points left, records it if it
+    is near-horizontal, then removes its inliers so the next round can find
+    the next surface -- floor, bed, table, sofa seat, counter.
+    Returns (normal pointing up, d, inliers) per plane.
+    """
+    rng = np.random.default_rng(seed)
+    left = cand
+    out = []
+    for _ in range(rounds):
+        if len(left) < min_points:
+            break
+        (normal, d), mask = ransac_plane(left, seed=int(rng.integers(1 << 30)))
+        if normal is None or mask is None or mask.sum() < min_points:
+            break
+        if abs(float(normal @ down)) >= FLOOR_MAX_TILT:
+            if normal @ down > 0:
+                normal, d = -normal, -d
+            out.append((normal, float(d), int(mask.sum())))
+        left = left[~mask]
+    return out
+
+
+def _align_lowest_floor(points, cand, cam_mean, down, fixed_scale, min_floor_drop):
+    """Floor = the LOWEST well-supported horizontal plane below the cameras.
+
+    The default rule (most inliers) can lock onto a big bed or table in a
+    sparse bedroom scan, which lifts the whole map by half a metre and marks
+    the real floor as unwalkable. Gravity says the floor is underneath
+    everything, so among horizontal planes with real support we take the one
+    furthest below the cameras.
+    """
+    planes = horizontal_planes(cand, down)
+    valid = []
+    for normal, d, count in planes:
+        h_cam = float(normal @ cam_mean + d)
+        if fixed_scale is None:
+            if h_cam <= min_floor_drop:
+                continue
+        elif not (0.4 < h_cam < 4.0):
+            continue
+        valid.append((h_cam, count, normal, d))
+    if not valid:
+        raise SystemExit("no floor plane found (no horizontal plane below the cameras)")
+    top = max(v[1] for v in valid)
+    supported = [v for v in valid if v[1] >= FLOOR_MIN_SUPPORT * top]
+    h_cam, count, normal, d = max(supported, key=lambda v: v[0])
+    cam_height_units = max(h_cam, 0.2)
+    scale = fixed_scale if fixed_scale is not None else CHEST_HEIGHT_M / cam_height_units
+    R = _rotation_to_up(normal, -down)
+    origin = cam_mean - normal * float(normal @ cam_mean + d)
+    return R, origin, scale, {
+        "floor_inliers": count, "cam_height_units": cam_height_units,
+        "floor_rule": "lowest", "horizontal_planes": len(planes),
+        "rejected_higher_planes": sum(1 for v in supported if v[0] < h_cam - 1e-9),
+    }
+
+
+def run_geometry(capture_dir: Path, cloud_path: Path | None = None,
+                 floor_rule: str = "largest") -> NavReport:
     capture_dir = Path(capture_dir)
     out_dir = capture_dir / "nav"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -367,7 +437,12 @@ def run_geometry(capture_dir: Path, cloud_path: Path | None = None) -> NavReport
     centers, _fwd, poses_frames = load_camera_centers(poses_path)
 
     down = estimate_down_from_poses(poses_frames)
-    R, origin, scale, floor_info = align_scene(xyz, centers, down, fixed_scale=fixed_scale)
+    R, origin, scale, floor_info = align_scene(xyz, centers, down, fixed_scale=fixed_scale,
+                                               floor_rule=floor_rule)
+    if floor_info.get("rejected_higher_planes"):
+        report.warnings.append(
+            f"floor: chose the lowest of {floor_info['horizontal_planes']} horizontal planes "
+            f"({floor_info['rejected_higher_planes']} higher surface(s) such as beds/tables ignored)")
     report.floor_inliers = floor_info["floor_inliers"]
     report.camera_height_units = round(floor_info["cam_height_units"], 3)
     report.scale_m_per_unit = round(scale, 4)

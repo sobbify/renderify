@@ -6,6 +6,13 @@
 import { FREE, OBSTACLE, type NavData } from './artifacts';
 import type { PropTransform } from './props';
 
+/** Minimal POI shape the map needs (kept local so the map has no search dependency). */
+export interface MapPoi {
+  id: string;
+  position: [number, number];
+  local?: boolean;
+}
+
 const COLOR_UNKNOWN = [24, 28, 33, 255] as const;
 const COLOR_FREE = [70, 82, 96, 255] as const;
                                                                             
@@ -21,8 +28,16 @@ export class Minimap {
   private minY = 0;
   private route: [number, number][] = [];
   private props: PropTransform[] = [];
+  private pois: MapPoi[] = [];
+  private selectedPoi: string | null = null;
+  private pin: [number, number] | null = null;
+  private readonly canvasEl: HTMLCanvasElement;
+  private top: HTMLCanvasElement | null = null;
+  /** 'top' draws the scan seen from above; 'grid' the walkable occupancy grid. */
+  mode: 'top' | 'grid' = 'grid';
 
   constructor(canvas: HTMLCanvasElement, nav: NavData, grid: { w: number; h: number; data: Uint8Array }) {
+    this.canvasEl = canvas;
     const dpr = Math.min(window.devicePixelRatio, 2);
     canvas.width = 240 * dpr;
     canvas.height = 240 * dpr;
@@ -77,19 +92,117 @@ export class Minimap {
     this.props = props;
   }
 
+  /**
+   * Build a top-down picture of the scan for the plan: every point below
+   * `cutZ` (metres above the floor) is splatted into a height buffer, so the
+   * highest surface under the cut wins -- table tops over floor, wall stubs
+   * over everything. Ceilings and lamps above the cut are dropped. Colours are
+   * shaded by height so even an uncoloured scan reads as relief.
+   */
+  setTopView(positions: Float32Array, colors: Uint8Array, cutZ: number): void {
+    const res = 480;                                  // canvas px for the 240-unit map
+    const pxPerM = this.k * (res / 240);
+    const zbuf = new Float32Array(res * res).fill(-Infinity);
+    const rgb = new Uint8ClampedArray(res * res * 3);
+    const n = positions.length / 3;
+    for (let i = 0; i < n; i++) {
+      const z = positions[i * 3 + 2];
+      if (z > cutZ || z < -0.3) continue;
+      const u = Math.floor((positions[i * 3] - this.minX) * pxPerM);
+      const v = Math.floor((positions[i * 3 + 1] - this.minY) * pxPerM);
+      if (u < 0 || v < 0 || u >= res || v >= res) continue;
+      const j = v * res + u;
+      if (z <= zbuf[j]) continue;
+      zbuf[j] = z;
+      rgb[j * 3] = colors[i * 3];
+      rgb[j * 3 + 1] = colors[i * 3 + 1];
+      rgb[j * 3 + 2] = colors[i * 3 + 2];
+    }
+    const img = new ImageData(res, res);
+    const shade = (z: number) => 0.55 + 0.45 * Math.min(1, Math.max(0, (z + 0.1) / (cutZ + 0.1)));
+    for (let v = 0; v < res; v++) {
+      for (let u = 0; u < res; u++) {
+        let j = v * res + u;
+        if (zbuf[j] === -Infinity) {
+          // Fill small holes from the highest neighbour so sparse scans read as surfaces.
+          let bj = -1, bz = -Infinity;
+          for (let dv = -2; dv <= 2; dv++) {
+            for (let du = -2; du <= 2; du++) {
+              const uu = u + du, vv = v + dv;
+              if (uu < 0 || vv < 0 || uu >= res || vv >= res) continue;
+              const k = vv * res + uu;
+              if (zbuf[k] > bz) { bz = zbuf[k]; bj = k; }
+            }
+          }
+          if (bj < 0 || bz === -Infinity) continue;
+          j = bj;
+        }
+        const o = (v * res + u) * 4, s = shade(zbuf[j]);
+        img.data[o] = rgb[j * 3] * s;
+        img.data[o + 1] = rgb[j * 3 + 1] * s;
+        img.data[o + 2] = rgb[j * 3 + 2] * s;
+        img.data[o + 3] = 255;
+      }
+    }
+    const top = document.createElement('canvas');
+    top.width = top.height = res;
+    top.getContext('2d')!.putImageData(img, 0, 0);
+    this.top = top;
+    this.mode = 'top';
+  }
+
+  get hasTopView(): boolean {
+    return !!this.top;
+  }
+
+  /** Points of interest drawn as square pips; the selected one is outlined. */
+  setPois(pois: MapPoi[], selected: string | null = null): void {
+    this.pois = pois;
+    this.selectedPoi = selected;
+  }
+
+  /** A dropped destination pin (map click), or null to clear it. */
+  setPin(pin: [number, number] | null): void {
+    this.pin = pin;
+  }
+
+  /** Map pixels per metre, in the 240-unit drawing space. */
+  get pixelsPerMetre(): number {
+    return this.k;
+  }
+
+  /** Convert a pointer position (client px) on the map canvas to nav metres. */
+  toWorld(clientX: number, clientY: number): [number, number] {
+    const r = this.canvasEl.getBoundingClientRect();
+    const u = ((clientX - r.left) / Math.max(1, r.width)) * 240;
+    const v = ((clientY - r.top) / Math.max(1, r.height)) * 240;
+    return [u / this.k + this.minX, v / this.k + this.minY];
+  }
+
+  /** Scale from CSS pixels on screen to the 240-unit drawing space. */
+  get cssToMap(): number {
+    return 240 / Math.max(1, this.canvasEl.getBoundingClientRect().width);
+  }
+
   draw(pos: [number, number, number], headingRad: number): void {
     const { ctx, nav } = this;
     ctx.clearRect(0, 0, 240, 240);
 
     const [ox, oy] = nav.origin;
     ctx.imageSmoothingEnabled = false;
-    ctx.globalAlpha = 0.9;
+    const topView = this.mode === 'top' && this.top;
+    ctx.globalAlpha = topView ? 0.35 : 0.9;
     ctx.drawImage(
       this.base,
       this.mx(ox), this.my(oy),
       this.base.width * nav.cell_m * this.k, this.base.height * nav.cell_m * this.k,
     );
     ctx.globalAlpha = 1;
+    if (topView && this.top) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(this.top, 0, 0, 240, 240);
+      ctx.imageSmoothingEnabled = false;
+    }
 
     if (nav.outline.length >= 3) {
       ctx.beginPath();
@@ -138,6 +251,31 @@ export class Minimap {
     }
 
                    
+    if (this.pin) {
+      const x = this.mx(this.pin[0]), y = this.my(this.pin[1]);
+      ctx.fillStyle = '#d7ff3f';
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x - 4, y - 8);
+      ctx.lineTo(x + 4, y - 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    for (const p of this.pois) {
+      const x = this.mx(p.position[0]), y = this.my(p.position[1]);
+      const sel = p.id === this.selectedPoi;
+      const s = sel ? 7 : 5;
+      ctx.fillStyle = sel ? '#d7ff3f' : p.local ? '#69d2ff' : '#f3f0e8';
+      ctx.fillRect(x - s / 2, y - s / 2, s, s);
+      ctx.strokeStyle = sel ? '#ff4d32' : '#111111';
+      ctx.lineWidth = sel ? 2 : 1;
+      ctx.strokeRect(x - s / 2, y - s / 2, s, s);
+    }
+
     const px = this.mx(pos[0]);
     const py = this.my(pos[1]);
     ctx.save();
