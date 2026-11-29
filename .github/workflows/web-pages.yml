@@ -76,7 +76,7 @@ jobs:
                       pass
               examples.append({
                   'id': directory.name,
-                  'label': directory.name.replace('-', ' ').title(),
+                  'label': meta.get('label') or directory.name.replace('-', ' ').title(),
                   'captureUrl': f'?capture={directory.name}',
                   'meta': meta,
               })

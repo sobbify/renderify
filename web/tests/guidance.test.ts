@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  RouteTracker, buildRoute, classifyTurn, formatDistance, formatEta, liveInstruction,
+  RouteTracker, buildRoute, classifyTurn, formatDistance, formatEta, liveInstruction, pursuitStep,
   pathLength, pointAlong, projectOntoRoute, segmentClear, simplifyRdp, stringPull, wrapAngle,
   type Pt,
 } from '../src/guidance';
@@ -157,5 +157,33 @@ describe('tracking', () => {
     const dep = route.steps[0];
     expect(liveInstruction(dep, 0, 'Desk')).toBe('HEAD OUT');
     expect(liveInstruction(route.steps[2], 0.2, 'Desk')).toBe('ARRIVED · DESK');
+  });
+});
+
+describe('auto-walk (pure pursuit)', () => {
+  it('turns at a bounded rate before moving off', () => {
+    // facing +x, target straight behind: turn first, barely move
+    const s = pursuitStep([0, 0], 0, [-5, 0], 0.1, { turnRate: 2, speed: 1.2 });
+    expect(Math.abs(s.heading)).toBeCloseTo(0.2);
+    expect(Math.hypot(s.dx, s.dy)).toBe(0);
+  });
+
+  it('walks at full speed when aligned and never overshoots', () => {
+    const s = pursuitStep([0, 0], 0, [5, 0], 0.5, { speed: 1.2 });
+    expect(s.dx).toBeCloseTo(0.6);
+    const near = pursuitStep([0, 0], 0, [0.1, 0], 0.5, { speed: 1.2 });
+    expect(near.dx).toBeCloseTo(0.1);
+  });
+
+  it('follows an L route to the end', () => {
+    const route = buildRoute(lPath(), { destination: 'Desk' });
+    let p: Pt = [0, 0], h = 0;
+    for (let i = 0; i < 2000; i++) {
+      const proj = projectOntoRoute(route, p);
+      const s = pursuitStep(p, h, pointAlong(route, proj.along + 0.8), 1 / 60);
+      h = s.heading; p = [p[0] + s.dx, p[1] + s.dy];
+      expect(projectOntoRoute(route, p).offset).toBeLessThan(0.5);   // stays near the line
+    }
+    expect(Math.hypot(p[0] - 5, p[1] - 4)).toBeLessThan(0.05);
   });
 });

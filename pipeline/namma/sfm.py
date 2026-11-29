@@ -68,6 +68,9 @@ def run_sfm(
     *,
     matcher: str = "auto",
     exhaustive_max: int = EXHAUSTIVE_MAX_IMAGES,
+    features: str = "sift",
+    learned_window: int = 10,
+    learned_max_keypoints: int = 4096,
 ) -> SfMReport:
     capture_dir = Path(capture_dir)
     import pycolmap
@@ -88,13 +91,21 @@ def run_sfm(
     t0 = time.time()
 
     
-    report.extract_strategy = _extract_features(database, frames_dir)
-
-    
-    if matcher == "auto":
-        matcher = "exhaustive" if len(images) <= exhaustive_max else "sequential"
-    report.matcher = matcher
-    report.match_strategy = _match(database, matcher)
+    if features == "disk_lightglue":
+        # Learned features (see learned_sfm.py); mapping below is unchanged.
+        from .learned_sfm import extract_and_match
+        lrep = extract_and_match(database, frames_dir, window=learned_window,
+                                 max_keypoints=learned_max_keypoints)
+        report.extract_strategy = f"DISK n={learned_max_keypoints} on {lrep.device}"
+        report.matcher = f"lightglue window={learned_window}+log-range"
+        report.match_strategy = (f"{lrep.pairs_with_matches}/{lrep.pairs} pairs, "
+                                 f"{lrep.mean_matches:.0f} matches avg, COLMAP verified")
+    else:
+        report.extract_strategy = _extract_features(database, frames_dir)
+        if matcher == "auto":
+            matcher = "exhaustive" if len(images) <= exhaustive_max else "sequential"
+        report.matcher = matcher
+        report.match_strategy = _match(database, matcher)
 
     
     recs, report.map_strategy = _incremental_mapping(database, frames_dir, sparse_dir)
@@ -109,7 +120,7 @@ def run_sfm(
 
     rec = recs[0]
     if len(recs) > 1:
-        sizes = [r.num_reg_images for r in recs]
+        sizes = [int(_get(r, "num_reg_images")) for r in recs]
         report.warnings.append(f"{len(recs)} disconnected models {sizes}; kept the largest")
 
     

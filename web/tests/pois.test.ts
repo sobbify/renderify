@@ -188,3 +188,13 @@ describe('spatial hash', () => {
     expect(h.within(-0.5, -0.5, 0.2)).toHaveLength(0);
   });
 });
+
+import { parseCatalogue } from '../src/spaces';
+describe('space catalogue', () => {
+  it('keeps safe ids and falls back to the id as label', () => {
+    expect(parseCatalogue({ examples: [
+      { id: 'home', label: 'Home' }, { id: 'lab-2' }, { id: '../evil' }, { label: 'no id' }, null,
+    ] })).toEqual([{ id: 'home', label: 'Home' }, { id: 'lab-2', label: 'lab-2' }]);
+    expect(parseCatalogue(null)).toEqual([]);
+  });
+});

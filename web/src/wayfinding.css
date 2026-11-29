@@ -140,3 +140,23 @@ body.ar-on #hud,body.ar-on #help,body.ar-on #wf-bar,body.ar-on #wf-guide,body.ar
   #wf-guide{left:auto;width:min(460px,60vw)}
   #wf-results{max-height:52vh}
 }
+
+/* plan view toggle (top view of the scan vs walkable grid) */
+#map-wrap .panel-label{display:flex;justify-content:space-between;align-items:center}
+#plan-mode{font:700 9px 'IBM Plex Mono',monospace;letter-spacing:.08em;padding:2px 6px;background:var(--ink);color:var(--acid);border:0;cursor:pointer}
+#plan-mode:hover{background:var(--red);color:var(--paper)}
+
+/* auto-walk */
+.wf-guide-btns{display:flex;flex-direction:column;gap:6px;align-self:center;margin-right:12px}
+.wf-guide-btns #wf-stop{margin-right:0}
+#wf-guide.auto #wf-auto{background:var(--acid)}
+#wf-guide.auto{box-shadow:8px 8px 0 var(--acid)}
+@media (max-width:760px),(max-height:500px){
+  .wf-guide-btns{flex-direction:row;margin-right:8px;gap:5px}
+  #wf-auto{padding:7px 8px!important;font-size:10px!important;box-shadow:3px 3px 0 var(--ink)!important}
+}
+
+/* space picker */
+#wf-space{font:700 11px 'IBM Plex Mono',monospace;padding:8px 6px;max-width:180px;color:var(--ink);background:var(--paper);border:var(--line);box-shadow:4px 4px 0 var(--ink);cursor:pointer}
+@media (max-width:760px),(max-height:500px){#wf-space{max-width:110px;font-size:10px;padding:6px 4px;box-shadow:3px 3px 0 var(--ink)}}
+@media (max-width:760px),(max-height:500px){#map-wrap .panel-label{display:none}}

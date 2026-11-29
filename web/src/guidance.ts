@@ -348,3 +348,34 @@ export class RouteTracker {
     };
   }
 }
+
+/* ----------------------------------------------------------- auto-walk */
+
+export interface PursuitOptions {
+  speed?: number;        // m/s on a straight
+  turnRate?: number;     // rad/s
+  slowAngle?: number;    // heading error (rad) at which forward speed reaches 0
+}
+
+/**
+ * One pure-pursuit step: turn toward `target` at a bounded rate and move
+ * forward, slowing down while the heading error is large so the walker
+ * pivots on tight corners instead of cutting them. Collision is the caller's
+ * job (it knows the costmap); this returns the intended move.
+ */
+export function pursuitStep(
+  pos: Pt, heading: number, target: Pt, dt: number, opts: PursuitOptions = {},
+): { heading: number; dx: number; dy: number } {
+  const speed = opts.speed ?? WALK_SPEED_MPS;
+  const turnRate = opts.turnRate ?? 2.6;
+  const slowAngle = opts.slowAngle ?? 1.2;
+  const want = Math.atan2(target[1] - pos[1], target[0] - pos[0]);
+  const err = wrapAngle(want - heading);
+  const maxTurn = turnRate * dt;
+  const turn = Math.max(-maxTurn, Math.min(maxTurn, err));
+  const h = heading + turn;
+  const remaining = Math.hypot(target[0] - pos[0], target[1] - pos[1]);
+  const along = Math.max(0, 1 - Math.abs(wrapAngle(want - h)) / slowAngle);
+  const step = Math.min(remaining, speed * along * dt);
+  return { heading: h, dx: Math.cos(h) * step, dy: Math.sin(h) * step };
+}

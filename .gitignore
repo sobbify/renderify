@@ -34,3 +34,6 @@ docs/demo/build/
 kaggle.json
 .env
 *_secret*
+
+# end-to-end run output (web/tools/e2e.mjs)
+web/e2e-out/

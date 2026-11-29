@@ -6,6 +6,7 @@
  *   J                   jump: fly to a free spot facing the point
  *   N                   navigate: obstacle-aware route + live turn guidance
  *   X                   end navigation
+ *   F                   auto-walk along the active route (any move key takes back control)
  *   E                   tag a new point where the reticle meets the floor
  *   map click           drop a pin and route to it
  *
@@ -20,7 +21,7 @@ import * as THREE from 'three';
 import type { NavData } from './artifacts';
 import type { WalkControls } from './controls';
 import {
-  buildRoute, formatDistance, formatEta, RouteTracker, segmentClear,
+  buildRoute, formatDistance, formatEta, pointAlong, projectOntoRoute, pursuitStep, RouteTracker, segmentClear,
   type Pt, type Route, type TrackUpdate,
 } from './guidance';
 import type { Minimap } from './minimap';
@@ -105,6 +106,8 @@ export class Wayfinding {
   private readonly storageKey: string;
   private flight: Flight | null = null;
   private rerouteTimer = 0;
+  /** Auto-walk: the walker follows the route by itself (pure pursuit). */
+  autoWalk = false;
   private aimed: Poi | null = null;
   private hits: SearchHit[] = [];
   private active = 0;
@@ -237,8 +240,10 @@ export class Wayfinding {
         <div id="wf-sub"></div>
         <div class="wf-bar-track"><i id="wf-progress"></i></div>
       </div>
-      <button type="button" id="wf-stop"><kbd>X</kbd> END</button>`;
+      <div class="wf-guide-btns"><button type="button" id="wf-auto"><kbd>F</kbd> AUTO</button>
+      <button type="button" id="wf-stop"><kbd>X</kbd> END</button></div>`;
     this.guide.querySelector('#wf-stop')!.addEventListener('click', () => this.stop());
+    this.guide.querySelector('#wf-auto')!.addEventListener('click', () => this.setAutoWalk(!this.autoWalk));
 
     this.tagForm = el('form', { id: 'wf-tagform', class: 'hidden', autocomplete: 'off' });
     this.tagForm.innerHTML = `
@@ -478,6 +483,7 @@ export class Wayfinding {
   /** End navigation. `clearLine` is false when another module now owns the route line. */
   stop(clearLine = true): void {
     if (!this.navigation) return;
+    this.setAutoWalk(false);
     this.navigation = null;
     this.guide.classList.add('hidden');
     document.body.classList.remove('wf-nav');
@@ -636,6 +642,11 @@ export class Wayfinding {
         this.navigate(this.selected);
       } else if (e.code === 'KeyX' && this.navigation && !e.repeat) {
         this.stop();
+      } else if (e.code === 'KeyF' && this.navigation && !e.repeat) {
+        this.setAutoWalk(!this.autoWalk);
+      } else if (this.autoWalk && /^(Key[WASD]|Arrow(Up|Down|Left|Right))$/.test(e.code)) {
+        this.setAutoWalk(false);   // the user takes the wheel back
+        this.toast('AUTO-WALK OFF');
       } else if (e.code === 'Escape') {
         if (!this.tagForm.classList.contains('hidden')) this.cancelTag();
         else if (this.selected) this.select(null);
@@ -690,6 +701,37 @@ export class Wayfinding {
     if (q !== null) this.openSearch(q);
   }
 
+  /* ----------------------------------------------------------- auto-walk */
+
+  setAutoWalk(on: boolean): void {
+    this.autoWalk = on && !!this.navigation;
+    this.guide.classList.toggle('auto', this.autoWalk);
+    const btn = this.guide.querySelector('#wf-auto');
+    if (btn) btn.innerHTML = this.autoWalk ? '<kbd>F</kbd> STOP' : '<kbd>F</kbd> AUTO';
+    if (this.autoWalk) this.toast('AUTO-WALK · ANY MOVE KEY TO TAKE OVER');
+  }
+
+  private autoStep(n: ActiveNavigation, dt: number): void {
+    const ctl = this.o.controls;
+    const p = this.player;
+    const proj = projectOntoRoute(n.route, p);
+    // Look further ahead on long straights, closer on corners.
+    const target = pointAlong(n.route, proj.along + Math.max(0.6, Math.min(1.4, this.o.costmap.cell * 1.2)));
+    const step = pursuitStep(p, ctl.heading, target, dt);
+    ctl.yaw = step.heading - Math.PI / 2;
+    ctl.pitch += (-0.05 - ctl.pitch) * Math.min(1, dt * 3);
+    const c = this.o.costmap;
+    const [x, y] = ctl.position;
+    if (!c.isBlockedRadius(x + step.dx, y + step.dy, WALKER_RADIUS)) {
+      ctl.position[0] = x + step.dx; ctl.position[1] = y + step.dy;
+    } else if (!c.isBlockedRadius(x + step.dx, y, WALKER_RADIUS)) {
+      ctl.position[0] = x + step.dx;
+    } else if (!c.isBlockedRadius(x, y + step.dy, WALKER_RADIUS)) {
+      ctl.position[1] = y + step.dy;
+    }
+    ctl.update(0);
+  }
+
   /* --------------------------------------------------------------- frame */
 
   update(dt: number): void {
@@ -718,6 +760,7 @@ export class Wayfinding {
     if (this.aimed) this.aimLabel.textContent = `CLICK · ${this.aimed.name.toUpperCase()}`;
 
     const n = this.navigation;
+    if (n && this.autoWalk && !this.flight) this.autoStep(n, dt);
     if (n) {
       this.rerouteTimer = Math.max(0, this.rerouteTimer - dt);
       const u = n.tracker.update(this.player);

@@ -12,6 +12,7 @@ anti-gravity's viewer lets you walk a captured space. Wayfinding turns that into
 | `J` / **JUMP HERE** | Flies you to a free spot about a metre from the point, facing it. |
 | `N` / **NAVIGATE** | Draws a route on the floor and the plan, and shows live directions: *TURN LEFT IN 3.5 M · BY FRIDGE*, the distance left, an ETA and an arrow relative to where you're looking. |
 | `X` / **END** | Ends navigation. |
+| `F` / **AUTO** | Auto-walk: the walker follows the route by itself (pure pursuit). It turns at a bounded rate and slows into corners, sliding along walls like normal walking. Any move key hands control back. |
 | Click an empty spot on the plan | Drops a pin and routes there. |
 | `E` / **TAG** | Tags a new point where the reticle meets the floor (or 1.5 m ahead). Tagged points are saved in this browser and drawn in blue. |
 | **EXPORT JSON** (in FIND) | Downloads every point, shipped and tagged, as a `pois.json` you can feed to `namma pois`. |
@@ -24,6 +25,16 @@ Navigation keeps up with you as you walk:
 - Arrival is detected within about 0.7 m of the goal.
 - Adding, moving or clearing a sandbox prop replans the active route straight away. A barrier across a corridor visibly pushes the route around it. If no gap is left, the viewer reports *ROUTE BLOCKED*.
 - The sandbox's own **ROUTE TO END** and wayfinding take turns on the route line. Whichever one starts last owns it.
+
+### Plan: top view or grid
+
+By default the plan shows the scan seen from above. Every point below roughly eye height (camera height + 0.35 m, capped at 2.1 m) is drawn into a height buffer, so table tops sit over the floor and walls show as outlines. The ceiling is cut away, and surfaces are shaded by height so even an uncoloured scan reads as relief.
+
+The **TOP VIEW / GRID** button on the plan header switches back to the walkable occupancy grid. `?plan=grid` starts in grid mode.
+
+### Spaces
+
+When the site hosts more than one capture, the toolbar shows a picker that reloads the viewer on another space. The Pages workflow writes the list it reads, `artifacts/examples.json`. Locally, `python tools/activate_capture.py <bundle> --label "…"` stages a bundle and rewrites that list.
 
 Labels are drawn on top of the scene so they're never hidden inside the splat. To stop them piling up, only the nearest non-overlapping labels within 14 m are shown, and the selected point always shows.
 
@@ -178,3 +189,11 @@ Positions are nav-frame metres: x and y on the floor, z up, the same frame as `n
 | `pipeline/namma/pois.py`, `anchors.py`, `motion.py` | The three stages above |
 
 Tests: `cd web && npm test` (vitest) and `pytest` from the repository root.
+
+End-to-end check:
+
+1. Install Playwright: `npm i -D playwright && npx playwright install chromium`.
+2. Build and serve the viewer: `npm run build && npx vite preview --port 4173`.
+3. Run `npm run e2e -- --url http://127.0.0.1:4173/ --seconds 6 --min-fps 20`.
+
+The check loads every space and measures frames per second. It fails on any page or console error, and smoke-tests search → navigate. Results go to `web/e2e-out/report.json` with screenshots.

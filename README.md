@@ -65,7 +65,22 @@ Other ways to pick a destination:
 
 Points, anchor signs and fast-motion QA are produced by three pipeline stages: `namma pois`, `namma anchors` and `namma motion`. Deep links `?poi=`, `?nav=`, `?q=` and `?anchor=` open straight into a point, a route, a search or a sign. Full details are in [`docs/wayfinding.md`](docs/wayfinding.md).
 
-Try it on the sample: `?capture=eyefultower-apartment&nav=south-west-nook`.
+Try it on the sample: `?capture=eyefultower-apartment&nav=south-west-nook`, then press `F` to auto-walk the route.
+
+The plan is drawn from the scan itself, seen from above with the ceiling cut away. The **TOP VIEW / GRID** button switches it back to the walkable grid. The splat streams in the background while you already walk the point cloud (`?wait=1` keeps the old blocking load). With several spaces published, a picker in the toolbar switches between them. `tools/activate_capture.py` stages a bundle locally the same way the Pages workflow does.
+
+## Reconstruction options
+
+Four opt-in switches help with difficult homes. The defaults are unchanged.
+
+| Switch | What it does |
+|---|---|
+| `sfm --features disk_lightglue` | Learned DISK + LightGlue features, all Apache-2.0 |
+| `geometry --floor lowest` | Picks the real floor even when a bed or table is bigger |
+| `splat-convert --needle-ratio --floater-sigma --nav --ceiling` | Removes spikes, floaters and anything outside the room |
+| `depth --model small` | Uses the Apache-2.0 depth checkpoint |
+
+See [`docs/reconstruction-options.md`](docs/reconstruction-options.md) for details, a check run, and the licence matrix.
 
 ## Pipeline rule
 

@@ -19,6 +19,13 @@ Optional wayfinding stages slot in before packaging:
 
 See [`../docs/wayfinding.md`](../docs/wayfinding.md).
 
+Opt-in quality switches are covered in [`../docs/reconstruction-options.md`](../docs/reconstruction-options.md):
+
+- `sfm --features disk_lightglue`
+- `geometry --floor lowest`
+- `splat-convert --needle-ratio/--floater-sigma/--nav/--ceiling`
+- `depth --model small`
+
 All stages are designed to be inspectable. A failed QA gate is recorded rather than hidden behind a green UI status. Heavy jobs should run through the Kaggle helpers in `kaggle/`.
 
 ## Local checks

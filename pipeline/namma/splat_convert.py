@@ -43,6 +43,9 @@ class SplatReport:
     source_bytes: int = 0
     dropped_sh_bands: int = 0
     max_gaussians: int = 0
+    dropped_needles: int = 0
+    dropped_floaters: int = 0
+    dropped_outside: int = 0
 
     def to_dict(self) -> dict:
         return self.__dict__.copy()
@@ -81,7 +84,8 @@ def _read_ply_props(path: Path) -> tuple[np.ndarray, list[str]]:
 
 
 def convert_splat(ply_path: Path, out_path: Path,
-                  max_gaussians: int = 0) -> SplatReport:
+                  max_gaussians: int = 0, clean=None) -> SplatReport:
+    """`clean` is an optional splat_clean.CleanOptions (needles / floaters / outside)."""
     ply_path, out_path = Path(ply_path), Path(out_path)
     data, names = _read_ply_props(ply_path)
     need = ["x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity",
@@ -115,6 +119,14 @@ def convert_splat(ply_path: Path, out_path: Path,
     
     keep = alpha >= ALPHA_MIN
     dropped_alpha = int(n_in - keep.sum())
+    clean_stats = None
+    if clean is not None:
+        from .splat_clean import cleanup
+        idx0 = np.flatnonzero(keep)
+        kmask, clean_stats = cleanup(pos[idx0], scale[idx0], clean)
+        keep[idx0[~kmask]] = False
+        for note in clean_stats.notes:
+            print(f"[splat_convert][warn] {note}")
     idx = np.flatnonzero(keep)
     dropped_budget = 0
     if max_gaussians and len(idx) > max_gaussians:
@@ -144,6 +156,12 @@ def convert_splat(ply_path: Path, out_path: Path,
         splat_bytes=out_path.stat().st_size, source_bytes=ply_path.stat().st_size,
         dropped_sh_bands=len(names) - 14, max_gaussians=max_gaussians,
     )
+    if clean_stats is not None:
+        report.dropped_needles = clean_stats.needles
+        report.dropped_floaters = clean_stats.floaters
+        report.dropped_outside = clean_stats.outside
+        print(f"[splat_convert] clean-up removed {clean_stats.needles} needles, "
+              f"{clean_stats.floaters} floaters, {clean_stats.outside} outside the room")
     (out_path.parent / "splat_convert_report.json").write_text(
         json.dumps(report.to_dict(), indent=2), encoding="utf-8")
     print(f"[splat_convert] {n_in} gaussians -> {n} kept ({dropped_alpha} low-alpha, "

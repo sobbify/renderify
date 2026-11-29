@@ -32,23 +32,40 @@ def main() -> None:
     s.add_argument("capture_dir", type=Path, help="capture working dir (must contain frames/)")
     s.add_argument("--matcher", choices=["auto", "exhaustive", "sequential"], default="auto")
     s.add_argument("--exhaustive-max", type=int, default=sfm.EXHAUSTIVE_MAX_IMAGES)
+    s.add_argument("--features", choices=["sift", "disk_lightglue"], default="sift",
+                   help="sift (COLMAP) or disk_lightglue (learned, Apache-2.0; needs torch+kornia)")
+    s.add_argument("--window", type=int, default=10, help="disk_lightglue: sequential match window")
+    s.add_argument("--max-keypoints", type=int, default=4096, help="disk_lightglue: keypoints per image")
 
     g = sub.add_parser("geometry", help="floor plane, gravity align, walkable costmap")
     g.add_argument("capture_dir", type=Path, help="capture working dir (must contain sfm/)")
     g.add_argument("--cloud", type=Path, default=None,
                    help="point cloud (.ply/.npz); default: sfm/sparse.ply")
+    g.add_argument("--floor", choices=["largest", "lowest"], default="largest",
+                   help="floor rule: plane with most inliers (default) or lowest supported "
+                        "horizontal plane (ignores beds/tables)")
 
     sc = sub.add_parser("splat-convert", help="3DGS .ply -> web .splat")
     sc.add_argument("ply", type=Path, help="input gaussian PLY")
     sc.add_argument("out", type=Path, help="output .splat file")
     sc.add_argument("--max-gaussians", type=int, default=0,
                     help="prune to this many gaussians (0 = keep all above alpha floor)")
+    sc.add_argument("--needle-ratio", type=float, default=0.0,
+                    help="drop needle gaussians whose longest/middle axis exceeds this (0 = off; try 10)")
+    sc.add_argument("--floater-sigma", type=float, default=0.0,
+                    help="drop isolated floaters beyond this many std devs of kNN distance (0 = off; try 3)")
+    sc.add_argument("--nav", type=Path, default=None,
+                    help="nav.json: drop gaussians under the floor / off the grid (and above --ceiling)")
+    sc.add_argument("--ceiling", type=float, default=0.0, help="ceiling height in metres for --nav (0 = off)")
 
     q = sub.add_parser("qa", help="capture QA report (never blocks, always reports)")
     q.add_argument("capture_dir", type=Path, help="capture working dir")
 
     d = sub.add_parser("depth", help="metric depth fusion -> dense map.npz (GPU recommended)")
     d.add_argument("capture_dir", type=Path, help="capture working dir (must contain sfm/)")
+    d.add_argument("--model", choices=["small", "base", "large"], default=None,
+                   help="Depth-Anything-V2 metric indoor size (small = Apache-2.0; base/large = "
+                        "CC-BY-NC-4.0). Default: large, or $NAMMA_DEPTH_MODEL")
 
     mz = sub.add_parser("metricize", help="scale transforms.json + sparse.ply to meters (depth scale)")
     mz.add_argument("capture_dir", type=Path, help="capture working dir (must contain depth/scale.json)")
@@ -89,16 +106,30 @@ def main() -> None:
             args.capture_dir,
             matcher=args.matcher,
             exhaustive_max=args.exhaustive_max,
+            features=args.features,
+            learned_window=args.window,
+            learned_max_keypoints=args.max_keypoints,
         )
     elif args.stage == "geometry":
-        geometry.run_geometry(args.capture_dir, cloud_path=args.cloud)
+        geometry.run_geometry(args.capture_dir, cloud_path=args.cloud, floor_rule=args.floor)
     elif args.stage == "splat-convert":
+        clean = None
+        if args.needle_ratio or args.floater_sigma or args.nav:
+            import json as _json
+
+            from .splat_clean import CleanOptions
+            clean = CleanOptions(
+                needle_ratio=args.needle_ratio, floater_sigma=args.floater_sigma,
+                nav=_json.loads(args.nav.read_text(encoding="utf-8")) if args.nav else None,
+                ceiling_m=args.ceiling)
         splat_convert.convert_splat(args.ply, args.out,
-                                    max_gaussians=args.max_gaussians)
+                                    max_gaussians=args.max_gaussians, clean=clean)
     elif args.stage == "qa":
         checks = qa.run_qa(args.capture_dir)
         qa.write_qa(args.capture_dir, checks)
     elif args.stage == "depth":
+        if args.model:
+            depth.MODEL_ID = depth.DEPTH_MODELS[args.model]
         depth.run_depth(args.capture_dir)
     elif args.stage == "metricize":
         metricize.run_metricize(args.capture_dir)
