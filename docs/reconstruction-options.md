@@ -4,7 +4,7 @@ These switches make captures of real homes hold together better. Every one is **
 
 ```powershell
 powershell -File kaggle\tools\push_video.ps1 -Video D:\home.mp4 -Name home -Splat -Watch `
-    -Features disk_lightglue -Floor lowest -CleanSplat -Ceiling 2.6
+    -Features disk_lightglue -Floor lowest -CleanSplat
 ```
 
 Kaggle script notebooks don't receive environment variables from your machine. `push_video.ps1` therefore writes the chosen settings into the staged copy of each notebook, replacing the `# @@NM_SETTINGS@@` marker. The script prints the settings it used (`settings NM_FEATURES=…`) before uploading. Notebooks pushed any other way keep the defaults.
@@ -13,7 +13,7 @@ Kaggle script notebooks don't receive environment variables from your machine. `
 |---|---|---|
 | The walk splits into several small models; rooms with plain walls don't register | `sfm --features disk_lightglue` | sfm |
 | The map floats about half a metre up and the bedroom floor shows as blocked | `geometry --floor lowest` | geometry |
-| Bright spikes streak across the room; blobs hang in mid-air; a "world" shows outside the window | `splat-convert --needle-ratio 10 --floater-sigma 3 --nav nav.json --ceiling 2.7` | splat-convert |
+| Bright spikes streak across the room; blobs hang in mid-air; a "world" shows outside the window | `splat-convert --needle-ratio 10 --floater-sigma 3 --nav nav.json --ceiling auto` | splat-convert |
 | You need a commercially licensed depth model | `depth --model small` | depth |
 
 ## Learned features: DISK + LightGlue
@@ -61,7 +61,7 @@ The default rule picks the horizontal plane with the most points. In a sparse be
 
 ```bash
 python -m namma.cli splat-convert splat.ply web/splat.splat \
-    --needle-ratio 10 --floater-sigma 3 --nav runs/home/nav/nav.json --ceiling 2.7
+    --needle-ratio 10 --floater-sigma 3 --nav runs/home/nav/nav.json --ceiling auto
 ```
 
 | Rule | Removes | Test |
@@ -70,7 +70,30 @@ python -m namma.cli splat-convert splat.ply web/splat.splat \
 | floaters | isolated blobs in mid-air | mean distance to the 16 nearest neighbours > mean + `--floater-sigma` × std |
 | outside | anything under the floor, above `--ceiling`, or more than 0.5 m off the nav grid | evaluated in the nav frame via `nav.json`'s `align` |
 
-The rules run in that order, and each count in `splat_convert_report.json` (`dropped_needles`, `dropped_floaters`, `dropped_outside`) only includes what the earlier rules left, so the numbers add up. On Kaggle, use `-CleanSplat`, plus `-Ceiling <metres>` if the ceiling isn't 2.7 m.
+The rules run in that order, and each count in `splat_convert_report.json` (`dropped_needles`, `dropped_floaters`, `dropped_outside`) only includes what the earlier rules left, so the numbers add up. On Kaggle, use `-CleanSplat`.
+
+### Ceiling height
+
+`--ceiling` is a height in metres **above the detected floor**. Everything higher is deleted, which removes floaters near the ceiling and "sky" seen through windows or skylights. Set it lower than the real ceiling and the real ceiling is deleted too, so the cut must sit just above it.
+
+- **`auto`** finds the ceiling in the scan:
+  - A captured ceiling is a dense, flat layer of points near the top of the room. The estimator takes the highest such layer, so with several ceiling heights no room loses its top, and cuts 12 cm above it.
+  - If the camera never looked up, there is no layer and nothing is cut from above. That's the safe way to fail.
+  - `splat_convert_report.json` records the height used (`ceiling_m`) and how it was chosen (`ceiling_source`: `given`, `auto` or `auto-not-found`).
+  - On Kaggle, `-CleanSplat` uses `auto` unless you pass `-Ceiling`.
+- **A number** (`--ceiling 2.9`, or `-Ceiling 2.9` on Kaggle) is for when you've measured. Use floor-to-ceiling plus about 10–15 cm.
+- **`0`** (the default for `splat-convert`) cuts nothing from above.
+
+To see what `auto` would pick before running, use the new `ceiling` command:
+
+```bash
+python -m namma.cli ceiling ../web/public/artifacts/eyefultower-apartment
+# [ceiling] …/cloud.ply: ceiling layer 3.0-3.05 m -> use --ceiling 3.17 (or 'auto')
+```
+
+It reads a bundle's `cloud.ply`. On a capture folder that hasn't been packaged yet, it reads `depth/map.npz` with `nav/nav.json` instead.
+
+Use `--floor lowest` (Kaggle: `-Floor lowest`) when there's a large bed or table. Heights are measured from the detected floor, so a bed mistaken for the floor shifts the cut up by the bed's height.
 
 ## Depth model and licences
 

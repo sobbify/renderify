@@ -163,3 +163,73 @@ def test_depth_model_table_and_licences():
     assert set(depth.DEPTH_MODELS) == {"small", "base", "large"}
     assert depth.DEPTH_MODEL_LICENSE["small"] == "Apache-2.0"
     assert "Small" in depth.DEPTH_MODELS["small"]
+
+
+# ------------------------------------------------------------ ceiling (auto)
+
+def _room_z(ceiling=2.8, n_floor=20000, n_ceiling=15000, n_walls=20000, floaters=0, seed=4):
+    rng = np.random.default_rng(seed)
+    parts = [rng.normal(0, 0.01, n_floor), rng.uniform(0, ceiling, n_walls),
+             rng.uniform(0.3, 1.0, 8000)]                          # furniture
+    if n_ceiling:
+        parts.append(rng.normal(ceiling, 0.01, n_ceiling))
+    if floaters:
+        parts.append(rng.uniform(ceiling + 0.3, ceiling + 2.0, floaters))
+    return np.concatenate(parts)
+
+
+def test_estimate_ceiling_finds_the_layer_and_adds_margin():
+    est, info = splat_clean.estimate_ceiling(_room_z(2.8, floaters=300))
+    assert 2.85 <= est <= 3.0
+    assert est > 2.8 + 0.05                       # never cuts into the real ceiling
+
+
+def test_estimate_ceiling_takes_the_highest_of_two_ceilings():
+    z = np.concatenate([_room_z(2.6, seed=1), _room_z(3.3, n_floor=0, seed=2)])
+    est, info = splat_clean.estimate_ceiling(z)
+    assert est > 3.3
+    assert len(info["candidates"]) >= 2
+
+
+def test_no_ceiling_captured_means_no_cut():
+    est, info = splat_clean.estimate_ceiling(_room_z(2.8, n_ceiling=0, floaters=200))
+    assert est is None
+    assert "no dense" in info["reason"]
+    assert splat_clean.estimate_ceiling(np.zeros(10))[0] is None
+
+
+def test_cleanup_auto_ceiling_keeps_the_ceiling_and_drops_what_is_above():
+    rng = np.random.default_rng(5)
+    xy = rng.uniform(0.5, 4.5, (len(z := _room_z(2.8, floaters=400)), 2))
+    pos = np.c_[xy, z]
+    keep, st = splat_clean.cleanup(pos, np.full((len(pos), 3), 0.02),
+                                   splat_clean.CleanOptions(nav=_nav_identity(), ceiling_auto=True))
+    assert st.ceiling_source == "auto" and 2.85 <= st.ceiling_m <= 3.0
+    ceiling_pts = np.abs(z - 2.8) < 0.04
+    assert keep[ceiling_pts].all()                 # the real ceiling survives
+    assert not keep[z > 3.2].any()                 # junk above it is gone
+
+
+def test_cleanup_auto_without_ceiling_cuts_nothing_from_above():
+    z = _room_z(2.8, n_ceiling=0, floaters=100)
+    pos = np.c_[np.full((len(z), 2), 2.0), z]
+    keep, st = splat_clean.cleanup(pos, np.full((len(pos), 3), 0.02),
+                                   splat_clean.CleanOptions(nav=_nav_identity(), ceiling_auto=True))
+    assert st.ceiling_source == "auto-not-found" and st.ceiling_m == 0
+    assert keep[z > 1].all()
+
+
+def test_cli_ceiling_command_on_the_sample(capsys):
+    root = Path(__file__).resolve().parents[2]
+    est = splat_clean.estimate_ceiling_for(root / "web" / "public" / "artifacts" / "eyefultower-apartment")
+    assert 3.05 < est < 3.3                        # sample ceiling sits at ~3.0 m
+    assert "--ceiling" in capsys.readouterr().out
+
+
+def test_cli_accepts_auto_and_rejects_junk(tmp_path):
+    import subprocess
+    import sys
+    pipeline = Path(__file__).resolve().parents[1]
+    r = subprocess.run([sys.executable, "-m", "namma.cli", "splat-convert", "missing.ply", str(tmp_path / "o.splat"),
+                        "--nav", "x.json", "--ceiling", "high"], cwd=pipeline, capture_output=True, text=True)
+    assert r.returncode == 2 and "--ceiling must be" in r.stderr

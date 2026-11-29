@@ -23,7 +23,8 @@ param(
     [ValidateSet('sift', 'disk_lightglue')][string]$Features = 'sift',
     [ValidateSet('largest', 'lowest')][string]$Floor = 'largest',
     [switch]$CleanSplat,
-    [double]$Ceiling = 2.7
+    # Metres above the floor, or 'auto' to find the ceiling in the scan (used with -CleanSplat).
+    [ValidatePattern('^(auto|\d+(\.\d+)?)$')][string]$Ceiling = 'auto'
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\config.ps1')
@@ -36,7 +37,7 @@ $env:PYTHONUTF8 = '1'
 $NmSettings = [ordered]@{ NM_FEATURES = $Features; NM_FLOOR = $Floor }
 if ($CleanSplat) {
     $NmSettings['NM_SPLAT_CLEAN'] = '1'
-    $NmSettings['NM_CEILING'] = $Ceiling.ToString([Globalization.CultureInfo]::InvariantCulture)
+    $NmSettings['NM_CEILING'] = $Ceiling.ToLowerInvariant()
 }
 
 function Copy-KernelWithSettings([string]$Source, [string]$DestDir, $Settings) {

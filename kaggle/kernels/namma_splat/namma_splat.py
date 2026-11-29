@@ -297,12 +297,13 @@ def convert(ply: Path) -> None:
            str(ply), str(RUN / "splat" / "splat.splat"),
            "--max-gaussians", MAX_GAUSSIANS]
     # NM_SPLAT_CLEAN=1 removes needles, floaters and anything outside the room
-    # (NM_CEILING metres, default 2.7) before export.
+    # before export. NM_CEILING: cut height in metres, or "auto" (default) to
+    # find the ceiling layer in the scan and cut just above it.
     if os.environ.get("NM_SPLAT_CLEAN") == "1":
         cmd += ["--needle-ratio", "10", "--floater-sigma", "3"]
         nav = RUN / "nav" / "nav.json"
         if nav.exists():
-            cmd += ["--nav", str(nav), "--ceiling", os.environ.get("NM_CEILING", "2.7")]
+            cmd += ["--nav", str(nav), "--ceiling", os.environ.get("NM_CEILING", "auto")]
     r = subprocess.run(cmd, cwd=CODE, env=env, capture_output=True, text=True, timeout=1800)
     log(f"splat-convert exit {r.returncode}")
     if r.returncode != 0:

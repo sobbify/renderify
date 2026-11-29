@@ -46,6 +46,8 @@ class SplatReport:
     dropped_needles: int = 0
     dropped_floaters: int = 0
     dropped_outside: int = 0
+    ceiling_m: float = 0.0
+    ceiling_source: str = "off"
 
     def to_dict(self) -> dict:
         return self.__dict__.copy()
@@ -160,6 +162,8 @@ def convert_splat(ply_path: Path, out_path: Path,
         report.dropped_needles = clean_stats.needles
         report.dropped_floaters = clean_stats.floaters
         report.dropped_outside = clean_stats.outside
+        report.ceiling_m = clean_stats.ceiling_m
+        report.ceiling_source = clean_stats.ceiling_source
         print(f"[splat_convert] clean-up removed {clean_stats.needles} needles, "
               f"{clean_stats.floaters} floaters, {clean_stats.outside} outside the room")
     (out_path.parent / "splat_convert_report.json").write_text(

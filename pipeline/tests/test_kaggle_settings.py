@@ -73,3 +73,10 @@ def test_push_video_uses_settings_copy_for_both_kernels():
     assert "Copy-Item (Join-Path $NammaRoot 'kaggle\\kernels" not in ps
     for p in ("$Features", "$Floor", "$CleanSplat", "$Ceiling"):
         assert p in ps
+
+
+def test_splat_kernel_ceiling_defaults_to_auto():
+    src = KERNELS["splat"].read_text(encoding="utf-8")
+    assert 'os.environ.get("NM_CEILING", "auto")' in src
+    ps = (ROOT / "kaggle" / "tools" / "push_video.ps1").read_text(encoding="utf-8")
+    assert "[string]$Ceiling = 'auto'" in ps

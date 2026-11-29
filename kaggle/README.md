@@ -27,6 +27,6 @@ You can also set the `NAMMA_KAGGLE_USER` environment variable instead. `push_vid
 | `-Features disk_lightglue` | Learned SfM features |
 | `-Floor lowest` | Ignores beds and tables when finding the floor |
 | `-CleanSplat` | Removes splat spikes and floaters |
-| `-Ceiling <m>` | Ceiling height for `-CleanSplat` |
+| `-Ceiling <m>` or `-Ceiling auto` | Cut height above the floor for `-CleanSplat`. Default `auto`: found from the scan, just above the real ceiling |
 
 See [`../docs/reconstruction-options.md`](../docs/reconstruction-options.md).
