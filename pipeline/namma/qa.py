@@ -99,6 +99,13 @@ def run_qa(capture_dir: Path) -> list[Check]:
     else:
         checks.append(Check("floor_outline", SKIP, "nav_report.json not found"))
 
+    # Optional: fast-motion report from `namma motion`.
+    motion_report = _read_json(capture_dir / "motion_qa.json")
+    if motion_report:
+        from .motion import qa_checks
+        for name, status, detail, comp in qa_checks(motion_report):
+            checks.append(Check(name, status, detail, comp))
+
     return checks
 
 

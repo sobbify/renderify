@@ -10,6 +10,7 @@ import argparse
 from pathlib import Path
 
 from . import depth, frames, geometry, metricize, package, qa, sfm, splat_convert
+from . import anchors, motion, pois
 
 
 def main() -> None:
@@ -55,6 +56,21 @@ def main() -> None:
     pk = sub.add_parser("package", help="assemble the web artifact bundle (<capture>/web/)")
     pk.add_argument("capture_dir", type=Path, help="capture working dir")
 
+    po = sub.add_parser("pois", help="validate points of interest -> pois.json (search + navigation)")
+    po.add_argument("target", type=Path, help="capture working dir or a web bundle dir with nav.json")
+    po.add_argument("seed", type=Path, help="pois seed (.json list / viewer export, or .csv)")
+
+    an = sub.add_parser("anchors", help="QR anchor signs for AR wayfinding -> anchors.json + print sheet")
+    an.add_argument("target", type=Path, help="capture working dir or a web bundle dir with nav.json")
+    an.add_argument("--seed", type=Path, default=None, help="hand-placed anchors (.json)")
+    an.add_argument("--auto", type=int, default=4, help="evenly spaced anchors along the walk (default 4)")
+    an.add_argument("--base-url", default=None,
+                    help="viewer URL to encode in the QR codes (e.g. the GitHub Pages site)")
+
+    mo = sub.add_parser("motion", help="fast-motion QA: soft-frame runs + optional gyro log")
+    mo.add_argument("capture_dir", type=Path, help="capture working dir (uses frames_meta.json)")
+    mo.add_argument("--gyro", type=Path, default=None, help="gyroscope CSV from a sensor logger app")
+
     args = parser.parse_args()
 
     if args.stage == "frames":
@@ -88,6 +104,12 @@ def main() -> None:
         metricize.run_metricize(args.capture_dir)
     elif args.stage == "package":
         package.run_package(args.capture_dir)
+    elif args.stage == "pois":
+        pois.run_pois(args.target, args.seed)
+    elif args.stage == "anchors":
+        anchors.run_anchors(args.target, seed=args.seed, count=args.auto, base_url=args.base_url)
+    elif args.stage == "motion":
+        motion.run_motion(args.capture_dir, gyro=args.gyro)
 
 
 if __name__ == "__main__":

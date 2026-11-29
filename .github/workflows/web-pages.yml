@@ -91,6 +91,10 @@ jobs:
         working-directory: web
         run: npm ci
 
+      - name: Run viewer unit tests
+        working-directory: web
+        run: npm test
+
       - name: Build viewer
         working-directory: web
         run: npm run build

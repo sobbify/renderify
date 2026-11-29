@@ -96,6 +96,17 @@ def run_package(capture_dir: Path) -> dict:
             r = json.loads(rep.read_text(encoding="utf-8"))
             splat["gaussians"] = r.get("gaussians_out")
 
+    # Optional wayfinding artifacts from `namma pois` / `namma anchors`.
+    wayfinding = {}
+    for sub_dir, names in (("pois", ("pois.json",)), ("anchors", ("anchors.json", "anchors.html"))):
+        for name in names:
+            src = capture_dir / sub_dir / name
+            if src.exists():
+                shutil.copy2(src, out / name)
+                if name.endswith(".json"):
+                    items = json.loads(src.read_text(encoding="utf-8")).get(sub_dir, [])
+                    wayfinding[sub_dir] = len(items)
+
     qa = None
     qa_path = capture_dir / "capture_qa.json"
     if qa_path.exists():
@@ -112,6 +123,8 @@ def run_package(capture_dir: Path) -> dict:
         "qa_overall": qa,
         "packaging_seconds": round(time.time() - t0, 1),
     }
+    if wayfinding:
+        meta["wayfinding"] = wayfinding
     if occ.exists():
         meta["walkable_area_m2"] = json.loads(
             (capture_dir / "nav" / "nav_report.json").read_text(encoding="utf-8")

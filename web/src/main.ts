@@ -17,6 +17,10 @@ import { Costmap } from './nav';
 import { Sandbox } from './sandbox';
 import { SplatLayer } from './splat';
 import { Viewer } from './viewer';
+import { ArView, loadAnchors } from './ar';
+import { loadPois } from './pois';
+import { Wayfinding } from './wayfinding';
+import './wayfinding.css';
 
 const params = new URLSearchParams(location.search);
 const CAPTURE = params.get('capture') ?? 'eyefultower-apartment';
@@ -83,6 +87,8 @@ async function boot(): Promise<void> {
   subtitle.textContent = `${PRODUCT_NAME} · ${PRODUCT_TAGLINE} · fetching ${CAPTURE}…`;
   const [nav, meta] = await Promise.all([loadNav(BASE), loadMeta()]);
   const grid = await decodeGrid(nav.grid);
+  // Optional wayfinding artifacts: missing files simply mean no points / no anchors.
+  const [bundlePois, anchors] = await Promise.all([loadPois(BASE), loadAnchors(BASE)]);
   const costmap = new Costmap(nav, grid);
 
   const viewer = new Viewer(canvas, INITIAL_SCALE);
@@ -131,6 +137,7 @@ async function boot(): Promise<void> {
     ? [nav.trajectory[nav.trajectory.length - 1][0], nav.trajectory[nav.trajectory.length - 1][1]]
     : null;
   let routeGoal: [number, number] | null = null;
+  let wayfinding: Wayfinding | null = null;
   let routeLabel = '';
 
   function clearRoute(): void {
@@ -176,6 +183,7 @@ async function boot(): Promise<void> {
   }
 
   function setRouteGoal(goal: [number, number] | null): void {
+    if (goal) wayfinding?.stop(false);   // the sandbox route takes over the route line
     routeGoal = goal;
     refreshRoute();
   }
@@ -193,6 +201,7 @@ async function boot(): Promise<void> {
       minimap.setProps(sandbox.transforms());
       if (legendProp) legendProp.style.display = sandbox.isEnabled ? 'inline-flex' : 'none';
       refreshRoute();
+      wayfinding?.refresh();               // props moved: replan any active navigation
     },
   });
 
@@ -202,6 +211,17 @@ async function boot(): Promise<void> {
   });
   if (params.has('route') && routeEnd) setRouteGoal(routeEnd);
   if (sandbox.autoEnable) sandbox.setEnabled(true);
+
+  wayfinding = new Wayfinding({
+    viewer, minimap, minimapCanvas, costmap, nav, controls, canvas,
+    capture: CAPTURE,
+    bundlePois,
+    onTakeRoute: () => { if (routeGoal) setRouteGoal(null); },
+    isSandboxActive: () => sandbox.isEnabled,
+  });
+  const ar = new ArView({ wayfinding, controls, costmap, capture: CAPTURE, anchors });
+  ar.applyDeepLinks(params);
+  wayfinding.applyDeepLinks(params);
 
   document.addEventListener('pointerlockchange', () => {
     const locked = document.pointerLockElement === canvas;
@@ -234,6 +254,7 @@ async function boot(): Promise<void> {
     parts.push(`${walkable} m² walkable`);
     if (sandbox.isEnabled) parts.push(`sandbox ${sandbox.propCount}`);
     if (routeLabel) parts.push(routeLabel);
+    if (wayfinding?.statusLabel) parts.push(wayfinding.statusLabel);
     if (!CLEAN) parts.push(`${fps.toFixed(0)} fps`);
     if (meta.qa_overall) parts.push(`QA ${meta.qa_overall}`);
     return parts.join(' · ');
@@ -248,6 +269,8 @@ async function boot(): Promise<void> {
     fps = fps ? fps * 0.92 + Math.min(240, 1 / rawDt) * 0.08 : 60;
 
     controls.update(dt);
+    wayfinding?.update(dt);
+    ar.update(dt);
     sandbox.update(dt);
     if (splat?.loaded) {
       splat.update();

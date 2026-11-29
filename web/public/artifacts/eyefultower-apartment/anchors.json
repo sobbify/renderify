@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "capture": "eyefultower-apartment",
+  "anchors": [
+    {
+      "id": "a1",
+      "label": "Anchor 1",
+      "position": [
+        -4.0,
+        2.141
+      ],
+      "heading": -1.5708,
+      "payload": "https://sobbify.github.io/renderify/?capture=eyefultower-apartment&anchor=a1"
+    },
+    {
+      "id": "a2",
+      "label": "Anchor 2",
+      "position": [
+        -1.879,
+        0.8
+      ],
+      "heading": 0.0,
+      "payload": "https://sobbify.github.io/renderify/?capture=eyefultower-apartment&anchor=a2"
+    },
+    {
+      "id": "a3",
+      "label": "Anchor 3",
+      "position": [
+        1.26,
+        1.822
+      ],
+      "heading": 0.6107,
+      "payload": "https://sobbify.github.io/renderify/?capture=eyefultower-apartment&anchor=a3"
+    }
+  ]
+}

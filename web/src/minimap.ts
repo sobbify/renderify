@@ -6,6 +6,13 @@
 import { FREE, OBSTACLE, type NavData } from './artifacts';
 import type { PropTransform } from './props';
 
+/** Minimal POI shape the map needs (kept local so the map has no search dependency). */
+export interface MapPoi {
+  id: string;
+  position: [number, number];
+  local?: boolean;
+}
+
 const COLOR_UNKNOWN = [24, 28, 33, 255] as const;
 const COLOR_FREE = [70, 82, 96, 255] as const;
                                                                             
@@ -21,8 +28,13 @@ export class Minimap {
   private minY = 0;
   private route: [number, number][] = [];
   private props: PropTransform[] = [];
+  private pois: MapPoi[] = [];
+  private selectedPoi: string | null = null;
+  private pin: [number, number] | null = null;
+  private readonly canvasEl: HTMLCanvasElement;
 
   constructor(canvas: HTMLCanvasElement, nav: NavData, grid: { w: number; h: number; data: Uint8Array }) {
+    this.canvasEl = canvas;
     const dpr = Math.min(window.devicePixelRatio, 2);
     canvas.width = 240 * dpr;
     canvas.height = 240 * dpr;
@@ -75,6 +87,35 @@ export class Minimap {
 
   setProps(props: PropTransform[]): void {
     this.props = props;
+  }
+
+  /** Points of interest drawn as square pips; the selected one is outlined. */
+  setPois(pois: MapPoi[], selected: string | null = null): void {
+    this.pois = pois;
+    this.selectedPoi = selected;
+  }
+
+  /** A dropped destination pin (map click), or null to clear it. */
+  setPin(pin: [number, number] | null): void {
+    this.pin = pin;
+  }
+
+  /** Map pixels per metre, in the 240-unit drawing space. */
+  get pixelsPerMetre(): number {
+    return this.k;
+  }
+
+  /** Convert a pointer position (client px) on the map canvas to nav metres. */
+  toWorld(clientX: number, clientY: number): [number, number] {
+    const r = this.canvasEl.getBoundingClientRect();
+    const u = ((clientX - r.left) / Math.max(1, r.width)) * 240;
+    const v = ((clientY - r.top) / Math.max(1, r.height)) * 240;
+    return [u / this.k + this.minX, v / this.k + this.minY];
+  }
+
+  /** Scale from CSS pixels on screen to the 240-unit drawing space. */
+  get cssToMap(): number {
+    return 240 / Math.max(1, this.canvasEl.getBoundingClientRect().width);
   }
 
   draw(pos: [number, number, number], headingRad: number): void {
@@ -138,6 +179,31 @@ export class Minimap {
     }
 
                    
+    if (this.pin) {
+      const x = this.mx(this.pin[0]), y = this.my(this.pin[1]);
+      ctx.fillStyle = '#d7ff3f';
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x - 4, y - 8);
+      ctx.lineTo(x + 4, y - 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    for (const p of this.pois) {
+      const x = this.mx(p.position[0]), y = this.my(p.position[1]);
+      const sel = p.id === this.selectedPoi;
+      const s = sel ? 7 : 5;
+      ctx.fillStyle = sel ? '#d7ff3f' : p.local ? '#69d2ff' : '#f3f0e8';
+      ctx.fillRect(x - s / 2, y - s / 2, s, s);
+      ctx.strokeStyle = sel ? '#ff4d32' : '#111111';
+      ctx.lineWidth = sel ? 2 : 1;
+      ctx.strokeRect(x - s / 2, y - s / 2, s, s);
+    }
+
     const px = this.mx(pos[0]);
     const py = this.my(pos[1]);
     ctx.save();

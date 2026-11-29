@@ -50,7 +50,22 @@ https://<owner>.github.io/<repository>/?capture=eyefultower-apartment
 
 Replace `<owner>` and `<repository>` with the GitHub repository coordinates. Any additional bundle can be opened by changing the `capture` query parameter to its directory name. Because the viewer uses relative asset paths, it works both at a repository Pages URL and at a custom domain.
 
-Useful query switches include `?t=<trajectory-index>`, `?route`, `?sandbox=1`, `?clean`, and `?scale=<0..1>`. Touch devices use a left-side walk stick and right-side look gesture.
+Useful query switches include `?t=<trajectory-index>`, `?route`, `?sandbox=1`, `?clean`, and `?scale=<0..1>`, plus the wayfinding links `?poi=<id>`, `?nav=<id>`, `?q=<text>` and `?anchor=<id>`. Touch devices use a left-side walk stick and right-side look gesture.
+
+## Wayfinding
+
+The viewer can find places and walk you to them. Press `/` to search named points: typos and partial words are fine. Each result opens a card with **JUMP HERE** (`J`) and **NAVIGATE** (`N`). Navigation draws an obstacle-aware route and gives live directions such as *TURN LEFT IN 3.5 M · BY FRIDGE*, with distance left and an ETA. It replans when you wander off the route or when sandbox props block the way.
+
+Other ways to pick a destination:
+
+- Click an empty spot on the plan to route to a pin.
+- Press `E` to tag your own points, then export them as `pois.json`.
+
+`V` opens an AR preview: scan a printed anchor sign and a floor arrow guides you on your phone.
+
+Points, anchor signs and fast-motion QA are produced by three pipeline stages: `namma pois`, `namma anchors` and `namma motion`. Deep links `?poi=`, `?nav=`, `?q=` and `?anchor=` open straight into a point, a route, a search or a sign. Full details are in [`docs/wayfinding.md`](docs/wayfinding.md).
+
+Try it on the sample: `?capture=eyefultower-apartment&nav=south-west-nook`.
 
 ## Pipeline rule
 
