@@ -80,3 +80,31 @@ def test_splat_kernel_ceiling_defaults_to_auto():
     assert 'os.environ.get("NM_CEILING", "auto")' in src
     ps = (ROOT / "kaggle" / "tools" / "push_video.ps1").read_text(encoding="utf-8")
     assert "[string]$Ceiling = 'auto'" in ps
+
+
+def test_pipeline_kernel_defers_floorless_geometry(tmp_path, monkeypatch):
+    """A sparse cloud without a floor must not stop the run before the GPU stage."""
+    import subprocess
+    mod = load(KERNELS["pipeline"], "k_defer")
+    calls = []
+
+    def fake_run_stage(args):
+        calls.append(args[0])
+        if args[0] == "geometry":
+            raise subprocess.CalledProcessError(1, ["geometry"])
+    run = tmp_path / "run"
+    (run / "sfm").mkdir(parents=True)
+    (run / "sfm" / "sfm_report.json").write_text('{"warnings": ["only 39% of frames registered"]}')
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"x")
+    monkeypatch.setattr(mod, "RUN", run)
+    monkeypatch.setattr(mod, "OUT", tmp_path / "out")
+    monkeypatch.setattr(mod, "stage_code", lambda: None)
+    monkeypatch.setattr(mod, "ensure_pycolmap", lambda: "4.2.1")
+    monkeypatch.setattr(mod, "find_video", lambda: video)
+    monkeypatch.setattr(mod, "run_stage", fake_run_stage)
+    mod.main()
+    text = (tmp_path / "out" / "summary.txt").read_text()
+    assert "status      ok" in text
+    assert "deferred" in text and "39%" in text
+    assert calls == ["frames", "sfm", "geometry", "qa"]          # no package without nav

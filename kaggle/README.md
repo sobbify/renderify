@@ -30,3 +30,25 @@ You can also set the `NAMMA_KAGGLE_USER` environment variable instead. `push_vid
 | `-Ceiling <m>` or `-Ceiling auto` | Cut height above the floor for `-CleanSplat`. Default `auto`: found from the scan, just above the real ceiling |
 
 See [`../docs/reconstruction-options.md`](../docs/reconstruction-options.md).
+
+## Resuming a run that stopped
+
+If `push_video.ps1` stops part-way (an error, a closed window, a timeout), you don't have to start again. Run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File kaggle\tools\resume_video.ps1 -Name home -DryRun   # shows what it will do
+powershell -ExecutionPolicy Bypass -File kaggle\tools\resume_video.ps1 -Name home -Floor lowest -CleanSplat
+```
+
+Use the same `-Name` you gave `push_video.ps1`. The script checks what already exists and runs only what's missing:
+
+| Already done | What resume does |
+|---|---|
+| Frames and SfM outputs are in `kaggle\out\namma_pipeline_<name>\out\` | Doesn't run them again |
+| Capture dataset was uploaded from those same outputs | Doesn't upload again |
+| GPU notebook is still running | Waits for it and downloads the result |
+| GPU notebook has finished | Just downloads the result |
+
+`-From fetch|capture|splat` forces a starting point.
+
+Kaggle can't continue a notebook from the middle (every run starts on a fresh machine). So if the GPU notebook itself failed, that one stage runs again from its start, but frames and SfM are still skipped.
