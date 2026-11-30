@@ -133,3 +133,92 @@ def test_resume_repush_deletes_then_pushes():
     assert "kaggle kernels delete $splatRef --yes" in ps
     assert ps.index("kaggle kernels delete") < ps.index("kaggle kernels push")
     assert "return 'queued'" in ps
+
+
+FAKE_NERFSTUDIO = {
+    "nerfstudio/__init__.py": "",
+    "nerfstudio/configs/__init__.py": "",
+    "nerfstudio/data/__init__.py": "",
+    "nerfstudio/data/dataparsers/__init__.py": "",
+    "nerfstudio/data/dataparsers/nerfstudio_dataparser.py":
+        "class NerfstudioDataParserConfig:\n    def __init__(self, **kw):\n        self.__dict__.update(kw)\n",
+    "nerfstudio/configs/method_configs.py": '''
+from types import SimpleNamespace as NS
+
+
+class Cameras(list):
+    width = [800]
+    height = [1422]
+
+
+class Trainer:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.pipeline = NS(datamanager=NS(train_dataset=NS(cameras=Cameras([0] * 42))),
+                           model=NS(num_points=123456))
+        self.calls = 0
+
+    def setup(self):
+        pass
+
+    def train_iteration(self, step):
+        self.calls += 1
+        return 0.0
+
+    def train(self):
+        for step in range(self.cfg.max_num_iterations):
+            self.train_iteration(step)
+        assert self.calls == self.cfg.max_num_iterations
+
+
+class Cfg:
+    def __init__(self):
+        self.viewer = NS(quit_on_train_completion=False)
+        self.pipeline = NS(model=NS(cull_alpha_thresh=0.1),
+                           datamanager=NS(camera_res_scale_factor=1.0, dataparser=None))
+
+    def get_base_dir(self):
+        return "base"
+
+    def save_config(self):
+        pass
+
+    def setup(self, local_rank=0, world_size=1):
+        return Trainer(self)
+
+
+method_configs = {"splatfacto": Cfg()}
+''',
+}
+
+
+def test_train_snippet_logs_progress(tmp_path):
+    import subprocess
+    import sys
+    mod = load(KERNELS["splat"], "k_train_snippet")
+    for rel, text in FAKE_NERFSTUDIO.items():
+        p = tmp_path / "fake" / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+    script = tmp_path / "train_api.py"
+    script.write_text(mod.TRAIN_SNIPPET, encoding="utf-8")
+    env = dict(os.environ, PYTHONPATH=str(tmp_path / "fake"), NM_LOG_EVERY="250")
+    r = subprocess.run([sys.executable, str(script), str(tmp_path), str(tmp_path / "ns"), "1000", "0.5"],
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    lines = [l for l in r.stdout.splitlines() if l.startswith("[train]")]
+    assert lines[0].startswith("[train] start: 1000 steps, 42 images at 800x1422 (res scale 0.5)")
+    steps = [l for l in lines if l.startswith("[train] step")]
+    assert [l.split()[2] for l in steps] == ["50/1000", "250/1000", "500/1000", "750/1000", "1000/1000"]
+    assert "s/step now" in steps[0] and "ETA" in steps[0] and "123,456 gaussians" in steps[0]
+    assert lines[-1].startswith("[train] done in")
+    assert r.stdout.rstrip().endswith("TRAIN_DONE")
+
+
+def test_scripts_send_resolution_and_iterations():
+    for script in ("push_video.ps1", "resume_video.ps1"):
+        ps = (ROOT / "kaggle" / "tools" / script).read_text(encoding="utf-8")
+        assert "[double]$Resolution = 0.5" in ps and "[int]$Iterations = 25000" in ps
+        assert "NM_RES" in ps and "NM_ITERS" in ps
+    src = KERNELS["splat"].read_text(encoding="utf-8")
+    assert 'os.environ.get("NM_ITERS"' in src and 'os.environ.get("NM_RES"' in src

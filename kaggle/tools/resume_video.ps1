@@ -15,8 +15,9 @@
 #
 # -Name is the same name you gave push_video.ps1.
 # -From forces a starting point: fetch (re-download stage 1), capture, splat.
-# -Repush: the splat kernel is stuck in Kaggle's queue -> delete it and push it
-#          again (with -Gpu t4 by default), which usually starts it at once.
+# -Repush: delete the splat kernel on Kaggle (queued OR running) and push it again
+#          with the current options -- for a stuck queue, or to restart training
+#          with different -Resolution / -Iterations.
 # Note: a Kaggle kernel cannot pick up half-way through itself (each run is a
 # fresh machine), so if the GPU kernel crashed it is run again from its start;
 # stages 1-2 are still skipped.
@@ -30,6 +31,10 @@ param(
     [ValidatePattern('^(auto|\d+(\.\d+)?)$')][string]$Ceiling = 'auto',
     # GPU type for the splat kernel. Without an explicit machine_shape Kaggle picks its
     # default GPU pool, which can sit in the queue for hours; t4 asks for 2x Tesla T4.
+    # Splat training: image scale (1.0 = full frames; 0.5 = half width and height, ~4x fewer
+    # pixels per step) and number of steps. Lower = faster, softer.
+    [ValidateRange(0.1, 1.0)][double]$Resolution = 0.5,
+    [ValidateRange(1000, 100000)][int]$Iterations = 25000,
     [ValidateSet('t4', 'p100', 'any')][string]$Gpu = 't4',
     [switch]$Repush,
     [int]$TimeoutMinutes = 300,
@@ -58,7 +63,12 @@ $shapeLine = switch ($Gpu) {
     'p100' { '  "machine_shape": "NvidiaTeslaP100",' }
     default { '' }
 }
-$NmSettings = [ordered]@{ NM_FEATURES = $Features; NM_FLOOR = $Floor }
+$NmSettings = [ordered]@{
+    NM_FEATURES = $Features
+    NM_FLOOR    = $Floor
+    NM_RES      = $Resolution.ToString([Globalization.CultureInfo]::InvariantCulture)
+    NM_ITERS    = [string]$Iterations
+}
 if ($CleanSplat) {
     $NmSettings['NM_SPLAT_CLEAN'] = '1'
     $NmSettings['NM_CEILING'] = $Ceiling.ToLowerInvariant()
@@ -148,7 +158,7 @@ $splatState = if ($DryRun -and -not (Get-Command kaggle -ErrorAction SilentlyCon
 $step = $From
 if ($step -eq 'auto') {
     if ($haveSplat) { $step = 'done' }
-    elseif ($splatState -eq 'queued' -and $Repush) { $step = 'repush' }
+    elseif (($splatState -eq 'queued' -or $splatState -eq 'running') -and $Repush) { $step = 'repush' }
     elseif ($splatState -eq 'queued' -or $splatState -eq 'running') { $step = 'watch-splat' }
     elseif ($splatState -eq 'complete') { $step = 'fetch-splat' }
     elseif (-not $havePipe) { $step = 'fetch' }
@@ -162,7 +172,7 @@ Write-Host ("found    stage-1 outputs: {0} | capture uploaded: {1} | splat kerne
 $plan = @{
     'done'        = 'nothing to do: the splat result is already here'
     'watch-splat' = 'splat kernel is queued or running on Kaggle -> wait for it and download'
-    'repush'      = 'splat kernel is stuck in the queue -> delete it on Kaggle and push it again'
+    'repush'      = 'delete the splat kernel on Kaggle (queued or running) and push it again with these options'
     'fetch-splat' = 'splat kernel finished on Kaggle -> download its result'
     'fetch'       = 'download stage-1 (frames + SfM) outputs, then upload capture, then run the splat kernel'
     'capture'     = 'skip frames + SfM -> upload capture dataset, then run the splat kernel'

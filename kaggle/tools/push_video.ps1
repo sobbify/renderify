@@ -27,6 +27,10 @@ param(
     [ValidatePattern('^(auto|\d+(\.\d+)?)$')][string]$Ceiling = 'auto',
     # GPU type for the splat kernel. Without an explicit machine_shape Kaggle picks its
     # default GPU pool, which can sit in the queue for hours; t4 asks for 2x Tesla T4.
+    # Splat training: image scale (1.0 = full frames; 0.5 = half width and height, ~4x fewer
+    # pixels per step) and number of steps. Lower = faster, softer.
+    [ValidateRange(0.1, 1.0)][double]$Resolution = 0.5,
+    [ValidateRange(1000, 100000)][int]$Iterations = 25000,
     [ValidateSet('t4', 'p100', 'any')][string]$Gpu = 't4'
 )
 $ErrorActionPreference = 'Stop'
@@ -42,7 +46,12 @@ $shapeLine = switch ($Gpu) {
     'p100' { '  "machine_shape": "NvidiaTeslaP100",' }
     default { '' }
 }
-$NmSettings = [ordered]@{ NM_FEATURES = $Features; NM_FLOOR = $Floor }
+$NmSettings = [ordered]@{
+    NM_FEATURES = $Features
+    NM_FLOOR    = $Floor
+    NM_RES      = $Resolution.ToString([Globalization.CultureInfo]::InvariantCulture)
+    NM_ITERS    = [string]$Iterations
+}
 if ($CleanSplat) {
     $NmSettings['NM_SPLAT_CLEAN'] = '1'
     $NmSettings['NM_CEILING'] = $Ceiling.ToLowerInvariant()

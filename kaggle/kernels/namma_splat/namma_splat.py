@@ -208,7 +208,57 @@ print("dataparser:", cfg.pipeline.datamanager.dataparser, flush=True)
 cfg.save_config()
 trainer = cfg.setup(local_rank=0, world_size=1)
 trainer.setup()
+
+# ---- progress log: one "[train]" line every LOG_EVERY steps -------------------
+# nerfstudio's own console output is a live table that is useless in a batch
+# log, so time the steps ourselves. Trainer.train() calls
+# self.train_iteration(step); an instance attribute wraps it without touching
+# nerfstudio.
+import os
+import time
+
+LOG_EVERY = max(1, int(os.environ.get("NM_LOG_EVERY", "250")))
+try:
+    import torch
+    gpu = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
+except Exception:
+    gpu = "?"
+try:
+    cams = trainer.pipeline.datamanager.train_dataset.cameras
+    size = f"{int(cams.width[0])}x{int(cams.height[0])}"
+    nimg = len(cams)
+except Exception:
+    size, nimg = "?", "?"
+print(f"[train] start: {ITERS} steps, {nimg} images at {size} (res scale {RES}), GPU {gpu}", flush=True)
+
+_orig_iter = trainer.train_iteration
+_t = {"start": time.time(), "last": time.time(), "last_step": 0}
+
+
+def _timed_iteration(step):
+    out = _orig_iter(step)
+    done = step + 1
+    if done % LOG_EVERY == 0 or done == ITERS or done == 50:
+        now = time.time()
+        span = max(1, done - _t["last_step"])
+        per = (now - _t["last"]) / span
+        avg = (now - _t["start"]) / done
+        eta = (ITERS - done) * per
+        extra = ""
+        try:
+            extra = f", {int(trainer.pipeline.model.num_points):,} gaussians"
+        except Exception:
+            pass
+        print(f"[train] step {done}/{ITERS} ({100 * done / ITERS:.0f}%): {per:.3f} s/step now, "
+              f"{avg:.3f} avg, elapsed {(now - _t['start']) / 60:.1f} min, "
+              f"ETA {eta / 60:.1f} min{extra}", flush=True)
+        _t["last"], _t["last_step"] = now, done
+    return out
+
+
+trainer.train_iteration = _timed_iteration
 trainer.train()
+print(f"[train] done in {(time.time() - _t['start']) / 60:.1f} min", flush=True)
 print("TRAIN_DONE", flush=True)
 '''
 
@@ -227,13 +277,38 @@ def train() -> Path:
     env["MAX_JOBS"] = os.environ.get("NM_MAX_JOBS", "1")
     env["TORCH_CUDA_ARCH_LIST"] = "7.5"          
     env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=6 * 3600,
-                       env=env)
-    log(f"train exit {r.returncode}")
-    log((r.stdout or "")[-600:])
-    if r.returncode != 0 or "TRAIN_DONE" not in (r.stdout or ""):
-        tail = (r.stderr or "")[-3000:] + (r.stdout or "")[-1500:]
-        raise SystemExit(f"training failed (exit {r.returncode}):\n{tail}")
+    # Stream the trainer's output: "[train]" progress lines go straight to the
+    # kernel log (visible live with `kaggle kernels logs`), everything is kept
+    # in train_stdout.log, and the tail is reported if training fails.
+    from collections import deque
+    tail: deque[str] = deque(maxlen=120)
+    saw_done = False
+    full_log = SCRATCH / "train_stdout.log"
+    t_start = time.time()
+    with open(full_log, "w", encoding="utf-8") as fh:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1, env=env)
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            fh.write(line)
+            tail.append(line)
+            if line.startswith("[train]"):
+                log(line.rstrip())
+            if "TRAIN_DONE" in line:
+                saw_done = True
+            if time.time() - t_start > 6 * 3600:
+                proc.kill()
+                log("train: 6 h limit reached, stopping")
+                break
+        rc = proc.wait()
+    log(f"train exit {rc}")
+    try:
+        OUT.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(full_log, OUT / "train_stdout.log")
+    except Exception:
+        pass
+    if rc != 0 or not saw_done:
+        raise SystemExit(f"training failed (exit {rc}):\n{''.join(tail)[-4000:]}")
     configs = sorted(NS_OUT.glob("capture/splatfacto/*/config.yml"))
     if not configs:
         raise SystemExit("no config.yml found after training")

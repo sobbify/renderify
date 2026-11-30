@@ -55,4 +55,24 @@ If the GPU notebook sits in **Queued** for a long time, press Ctrl+C and run the
 
 Both `push_video.ps1` and `resume_video.ps1` now ask for **2× Tesla T4** GPUs by default (`-Gpu t4`). Before, Kaggle's default GPU pool could queue for hours. Use `-Gpu p100` or `-Gpu any` to choose differently.
 
+## Training speed and progress
+
+Splat training is the slow part of a run. Two options control it:
+
+| Option | Default | Effect |
+|---|---|---|
+| `-Resolution` | `0.5` | Trains on frames scaled to half width and height, about 4× fewer pixels per step. `1.0` uses full frames. |
+| `-Iterations` | `25000` | Number of training steps. Fewer is faster but softer. |
+
+While the script waits, it prints the notebook's progress as it happens, for example:
+
+```
+  kaggle | [train] start: 25000 steps, 42 images at 800x1422 (res scale 0.5), GPU Tesla T4
+  kaggle | [train] step 250/25000 (1%): 0.180 s/step now, 0.190 avg, elapsed 0.8 min, ETA 74.3 min, 312,450 gaussians
+```
+
+A progress line appears every 250 steps. The full trainer output is saved as `train_stdout.log` with the downloaded results. Live lines need Kaggle CLI 2.x (`pip install --upgrade kaggle`); with an older CLI you only see them once the run finishes.
+
+To restart a running GPU notebook with different settings, run `resume_video.ps1 ... -Repush -Resolution 0.5 -Iterations 15000`.
+
 Kaggle can't continue a notebook from the middle (every run starts on a fresh machine). So if the GPU notebook itself failed, that one stage runs again from its start, but frames and SfM are still skipped.
