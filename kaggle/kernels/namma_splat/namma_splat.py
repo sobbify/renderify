@@ -179,6 +179,36 @@ import copy
 import sys
 from pathlib import Path
 
+
+# ---- prebuilt gsplat: hand the compiled module to gsplat directly -------------
+# gsplat.cuda._backend first tries `from gsplat import csrc`; only if that fails
+# does it JIT-compile through torch's ninja build, which can decide a restored
+# build dir is stale and recompile for ~30 min. Registering our compiled
+# gsplat_cuda.so as gsplat.csrc skips that path entirely.
+def _preload_gsplat():
+    import importlib.machinery
+    import importlib.util
+    import os as _os
+    import sys as _sys
+    ext = _os.environ.get("TORCH_EXTENSIONS_DIR")
+    so = _os.path.join(ext, "gsplat_cuda", "gsplat_cuda.so") if ext else ""
+    if not so or not _os.path.exists(so):
+        return
+    try:
+        import torch  # noqa: F401  (libtorch must be loaded before the extension)
+        loader = importlib.machinery.ExtensionFileLoader("gsplat_cuda", so)
+        spec = importlib.util.spec_from_loader("gsplat_cuda", loader, origin=so)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        _sys.modules["gsplat.csrc"] = mod
+        print(f"[train] gsplat CUDA: using prebuilt {so} (no build step)", flush=True)
+    except Exception as exc:  # fall back to gsplat's own JIT path
+        _sys.modules.pop("gsplat.csrc", None)
+        print(f"[train] gsplat CUDA: prebuilt module did not load ({exc}); gsplat will build it", flush=True)
+
+
+_preload_gsplat()
+
 from nerfstudio.configs.method_configs import method_configs
 from nerfstudio.data.dataparsers.nerfstudio_dataparser import NerfstudioDataParserConfig
 
@@ -336,6 +366,35 @@ import sys
 from pathlib import Path
 
 import torch
+
+# ---- prebuilt gsplat: hand the compiled module to gsplat directly -------------
+# gsplat.cuda._backend first tries `from gsplat import csrc`; only if that fails
+# does it JIT-compile through torch's ninja build, which can decide a restored
+# build dir is stale and recompile for ~30 min. Registering our compiled
+# gsplat_cuda.so as gsplat.csrc skips that path entirely.
+def _preload_gsplat():
+    import importlib.machinery
+    import importlib.util
+    import os as _os
+    import sys as _sys
+    ext = _os.environ.get("TORCH_EXTENSIONS_DIR")
+    so = _os.path.join(ext, "gsplat_cuda", "gsplat_cuda.so") if ext else ""
+    if not so or not _os.path.exists(so):
+        return
+    try:
+        import torch  # noqa: F401  (libtorch must be loaded before the extension)
+        loader = importlib.machinery.ExtensionFileLoader("gsplat_cuda", so)
+        spec = importlib.util.spec_from_loader("gsplat_cuda", loader, origin=so)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        _sys.modules["gsplat.csrc"] = mod
+        print(f"[train] gsplat CUDA: using prebuilt {so} (no build step)", flush=True)
+    except Exception as exc:  # fall back to gsplat's own JIT path
+        _sys.modules.pop("gsplat.csrc", None)
+        print(f"[train] gsplat CUDA: prebuilt module did not load ({exc}); gsplat will build it", flush=True)
+
+
+_preload_gsplat()
 
 _orig_load = torch.load
 

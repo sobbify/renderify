@@ -321,3 +321,62 @@ def test_gsplat_cache_restores_whatever_kaggle_mounted(tmp_path, monkeypatch, la
     so = tmp_path / "ext" / "gsplat_cuda" / "gsplat_cuda.so"
     assert so.read_bytes() == b"ELF"
     assert so.stat().st_mtime > (build / "gsplat_cuda.so").stat().st_mtime - 1
+
+
+GSPLAT_C = r"""
+#include <Python.h>
+static PyObject* hello(PyObject* s, PyObject* a) { return PyUnicode_FromString("prebuilt"); }
+static PyMethodDef M[] = {{"hello", hello, METH_NOARGS, ""}, {0}};
+static struct PyModuleDef D = {PyModuleDef_HEAD_INIT, "gsplat_cuda", 0, -1, M};
+PyMODINIT_FUNC PyInit_gsplat_cuda(void) { return PyModule_Create(&D); }
+"""
+
+FAKE_GSPLAT = {
+    "gsplat/__init__.py": "from .cuda import _backend\n",
+    "gsplat/cuda/__init__.py": "",
+    # mirrors gsplat 1.4.0: prebuilt module first, JIT build otherwise
+    "gsplat/cuda/_backend.py":
+        "try:\n    from gsplat import csrc as _C\n"
+        "except ImportError:\n    raise SystemExit('JIT BUILD PATH TAKEN')\n",
+}
+
+
+@pytest.mark.skipif(shutil.which("gcc") is None, reason="needs a C compiler")
+def test_train_snippet_uses_prebuilt_gsplat_without_jit(tmp_path):
+    import subprocess
+    import sys
+    import sysconfig
+    ext = tmp_path / "torch_ext" / "gsplat_cuda"
+    ext.mkdir(parents=True)
+    (tmp_path / "m.c").write_text(GSPLAT_C)
+    subprocess.run(["gcc", "-shared", "-fPIC", "-I", sysconfig.get_paths()["include"],
+                    str(tmp_path / "m.c"), "-o", str(ext / "gsplat_cuda.so")], check=True)
+    mod = load(KERNELS["splat"], "k_preload")
+    fake = dict(FAKE_NERFSTUDIO)
+    fake.update(FAKE_GSPLAT)
+    fake["nerfstudio/configs/method_configs.py"] = (
+        "import gsplat\nassert gsplat.cuda._backend._C.hello() == 'prebuilt'\n"
+        + FAKE_NERFSTUDIO["nerfstudio/configs/method_configs.py"])
+    for rel, text in fake.items():
+        p = tmp_path / "fake" / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+    script = tmp_path / "train_api.py"
+    script.write_text(mod.TRAIN_SNIPPET, encoding="utf-8")
+    env = dict(os.environ, PYTHONPATH=str(tmp_path / "fake"), TORCH_EXTENSIONS_DIR=str(tmp_path / "torch_ext"))
+    r = subprocess.run([sys.executable, str(script), str(tmp_path), str(tmp_path / "ns"), "100", "0.5"],
+                       capture_output=True, text=True, env=env, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "gsplat CUDA: using prebuilt" in r.stdout
+    assert "JIT BUILD PATH TAKEN" not in r.stdout + r.stderr
+    # without a prebuilt .so the snippet leaves gsplat to its own path
+    env["TORCH_EXTENSIONS_DIR"] = str(tmp_path / "empty")
+    r2 = subprocess.run([sys.executable, str(script), str(tmp_path), str(tmp_path / "ns"), "100", "0.5"],
+                        capture_output=True, text=True, env=env, timeout=120)
+    assert "JIT BUILD PATH TAKEN" in r2.stdout + r2.stderr
+
+
+def test_export_snippet_preloads_too():
+    mod = load(KERNELS["splat"], "k_export_snip")
+    assert "_preload_gsplat()" in mod.EXPORT_SNIPPET
+    assert mod.EXPORT_SNIPPET.index("_preload_gsplat()") < mod.EXPORT_SNIPPET.index("_orig_load = torch.load")
