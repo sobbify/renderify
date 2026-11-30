@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
+import json
 from pathlib import Path
 
 import pytest
@@ -288,3 +290,34 @@ def test_pipeline_metadata_json_with_and_without_gpu(gpu, shape):
     meta = json.loads(body)
     assert meta["enable_gpu"] is (gpu == "true")
     assert "if ($Features -eq 'disk_lightglue')" in ps and "[switch]$ReuseVideo" in ps
+
+
+
+@pytest.mark.parametrize("layout", ["tarball", "extracted", "extracted-in-archive-named-dir"])
+def test_gsplat_cache_restores_whatever_kaggle_mounted(tmp_path, monkeypatch, layout):
+    """Kaggle unpacks uploaded archives: the cache may arrive as the .tar.gz or as folders."""
+    import tarfile
+    mod = load(KERNELS["splat"], "k_cache_layout")
+    fp = {"python": "3.13.16", "torch": "2.11.0+cu130", "cuda": "13.0", "gsplat": "1.4.0", "arch": "7.5"}
+    monkeypatch.setattr(mod, "gsplat_fingerprint", lambda: dict(fp))
+    monkeypatch.setattr(mod, "log", lambda m: None)
+    build = tmp_path / "build" / "gsplat_cuda"
+    build.mkdir(parents=True)
+    (build / "gsplat_cuda.so").write_bytes(b"ELF")
+    (build / "x.cuda.o").write_bytes(b"o")
+    ds = tmp_path / "input" / "datasets" / "u" / "namma-gsplat-cache"
+    ds.mkdir(parents=True)
+    (ds / "gsplat-cache.json").write_text(json.dumps({"fingerprint": fp}))
+    if layout == "tarball":
+        with tarfile.open(ds / "gsplat-cache.tar.gz", "w:gz") as tf:
+            tf.add(tmp_path / "build", arcname=".")
+    elif layout == "extracted":
+        shutil.copytree(build, ds / "gsplat_cuda")
+    else:
+        shutil.copytree(build, ds / "gsplat-cache.tar.gz" / "gsplat_cuda")
+    monkeypatch.setattr(mod, "INPUT", tmp_path / "input")
+    monkeypatch.setattr(mod, "TORCH_EXT", tmp_path / "ext")
+    assert mod.restore_gsplat_cache() is True
+    so = tmp_path / "ext" / "gsplat_cuda" / "gsplat_cuda.so"
+    assert so.read_bytes() == b"ELF"
+    assert so.stat().st_mtime > (build / "gsplat_cuda.so").stat().st_mtime - 1

@@ -428,20 +428,47 @@ def restore_gsplat_cache() -> bool:
             saved = json.loads(meta.read_text(encoding="utf-8"))
         except ValueError:
             continue
-        tar = meta.parent / CACHE_TAR
-        if fp and saved.get("fingerprint") == fp and tar.exists():
-            with tarfile.open(tar) as tf:
-                try:
-                    tf.extractall(TORCH_EXT, filter="data")
-                except TypeError:  # Python < 3.12
-                    tf.extractall(TORCH_EXT)
+        if not (fp and saved.get("fingerprint") == fp):
+            log(f"[train] gsplat cache in {meta.parent} is for {saved.get('fingerprint')}, "
+                f"this machine is {fp}; compiling instead")
+            continue
+        if _unpack_gsplat_cache(meta.parent):
+            # Outputs must look newer than gsplat's freshly pip-installed
+            # sources, or ninja decides to rebuild everything.
+            now = time.time()
+            for f in TORCH_EXT.rglob("*"):
+                if f.is_file():
+                    os.utime(f, (now, now))
             log(f"[train] prebuilt gsplat restored ({fp.get('gsplat')}, torch {fp.get('torch')}) "
                 f"-- no CUDA compile this run")
             return True
-        log(f"[train] gsplat cache in {meta.parent} is for {saved.get('fingerprint')}, "
-            f"this machine is {fp}; compiling instead")
+        log(f"[train] gsplat cache in {meta.parent} matches but holds no gsplat_cuda build; "
+            f"compiling instead")
     log("[train] no prebuilt gsplat for this machine yet: compiling once (10-20 min); "
         "it is saved for the next runs")
+    return False
+
+
+def _unpack_gsplat_cache(folder: Path) -> bool:
+    """Fill TORCH_EXT from a cache dataset folder.
+
+    Kaggle unpacks archives uploaded to a dataset, so the build can arrive as
+    the .tar.gz file itself OR as an already extracted folder (sometimes named
+    like the archive). Accept both: a tarball is extracted, an extracted
+    gsplat_cuda/ folder (wherever it sits) is copied.
+    """
+    tar = folder / CACHE_TAR
+    if tar.is_file():
+        with tarfile.open(tar) as tf:
+            try:
+                tf.extractall(TORCH_EXT, filter="data")
+            except TypeError:  # Python < 3.12
+                tf.extractall(TORCH_EXT)
+        return any(TORCH_EXT.rglob("gsplat_cuda*.so"))
+    for so in sorted(folder.rglob("gsplat_cuda*.so")):
+        dst = TORCH_EXT / so.parent.name
+        shutil.copytree(so.parent, dst, dirs_exist_ok=True)
+        return True
     return False
 
 
