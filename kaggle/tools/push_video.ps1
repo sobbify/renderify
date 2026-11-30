@@ -38,6 +38,47 @@ $ErrorActionPreference = 'Stop'
 $env:PYTHONIOENCODING = 'utf-8'
 $env:PYTHONUTF8 = '1'
 
+# Prebuilt gsplat cache (see kaggle/kernels/namma_splat/namma_splat.py): a GPU run
+# that had to compile gsplat saves the build in out\gsplat_cache\; we upload it as
+# <user>/namma-gsplat-cache and attach it to later splat kernels.
+$GsplatCacheDataset = "$NammaUser/namma-gsplat-cache"
+function Test-DatasetExists([string]$Dataset) {
+    $ErrorActionPreference = 'Continue'
+    kaggle datasets files $Dataset 1>$null 2>$null
+    $ok = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = 'Stop'
+    return $ok
+}
+function Get-GsplatCacheSourceLine {
+    if (Test-DatasetExists $GsplatCacheDataset) {
+        Write-Host "gsplat   prebuilt cache attached ($GsplatCacheDataset)"
+        return ",`n    ""$GsplatCacheDataset"""
+    }
+    Write-Host "gsplat   no prebuilt cache yet: this run compiles it once and saves it"
+    return ''
+}
+function Publish-GsplatCache([string]$KernelName) {
+    $src = Join-Path $NammaRoot "kaggle\out\$KernelName\out\gsplat_cache"
+    if (-not (Test-Path (Join-Path $src 'gsplat-cache.json'))) { return }
+    $stage = Join-Path $NammaRoot 'kaggle\staging\gsplat_cache'
+    Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force -Path $stage | Out-Null
+    Copy-Item (Join-Path $src '*') $stage -Force
+    $meta = "{`n  ""title"": ""Namma gsplat prebuilt"",`n  ""id"": ""$GsplatCacheDataset"",`n  ""licenses"": [{""name"": ""other""}]`n}"
+    [System.IO.File]::WriteAllText((Join-Path $stage 'dataset-metadata.json'), $meta,
+        (New-Object System.Text.UTF8Encoding($false)))
+    $ErrorActionPreference = 'Continue'
+    if (Test-DatasetExists $GsplatCacheDataset) {
+        kaggle datasets version -p $stage -m "gsplat build $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
+    } else {
+        kaggle datasets create -p $stage
+    }
+    $rc = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($rc -eq 0) { Write-Host "gsplat   prebuilt cache uploaded: next GPU runs skip the 10-20 min compile" }
+    else { Write-Host "gsplat   cache upload failed (rc=$rc); next run will compile again" }
+}
+
 # Settings travel to Kaggle inside the kernel file: Kaggle script kernels do
 # not receive environment variables from this machine, so the staged copy gets
 # os.environ.setdefault(...) lines in place of the kernel's @@NM_SETTINGS@@ marker.
@@ -275,6 +316,7 @@ Remove-Item -Recurse -Force $splatStage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $splatStage | Out-Null
 Copy-KernelWithSettings (Join-Path $NammaRoot 'kaggle\kernels\namma_splat\namma_splat.py') $splatStage $NmSettings
 
+$cacheLine = Get-GsplatCacheSourceLine
 $splatMeta = @"
 {
   "id": "$splatRef",
@@ -288,7 +330,7 @@ $shapeLine
   "enable_internet": true,
   "dataset_sources": [
     "$CodeDataset",
-    "$captureDataset"
+    "$captureDataset"$cacheLine
   ],
   "competition_sources": [],
   "kernel_sources": []
@@ -301,6 +343,7 @@ kaggle kernels push -p $splatStage
 if ($LASTEXITCODE -ne 0) { throw "splat kernel push failed ($LASTEXITCODE)" }
 
 & (Join-Path $PSScriptRoot 'fetch_output.ps1') -Name $splatName -Watch -TimeoutMinutes 300
+Publish-GsplatCache $splatName
 $splatFile = Join-Path $NammaRoot "kaggle\out\$splatName\out\web\splat.splat"
 if (-not (Test-Path $splatFile)) {
     throw "splat kernel produced no web/splat.splat; inspect kaggle\out\$splatName"

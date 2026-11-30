@@ -230,6 +230,8 @@ try:
 except Exception:
     size, nimg = "?", "?"
 print(f"[train] start: {ITERS} steps, {nimg} images at {size} (res scale {RES}), GPU {gpu}", flush=True)
+print("[train] setting up gsplat CUDA code before the first step "
+      "(seconds with the prebuilt cache, 10-20 min when it has to compile)", flush=True)
 
 _orig_iter = trainer.train_iteration
 _t = {"start": time.time(), "last": time.time(), "last_step": 0}
@@ -238,6 +240,12 @@ _t = {"start": time.time(), "last": time.time(), "last_step": 0}
 def _timed_iteration(step):
     out = _orig_iter(step)
     done = step + 1
+    if done == 1:
+        # gsplat builds/loads its CUDA code on the first rasterisation.
+        print(f"[train] first step after {(time.time() - _t['start']) / 60:.1f} min "
+              f"(includes gsplat CUDA setup)", flush=True)
+        _t["start"], _t["last"], _t["last_step"] = time.time(), time.time(), 1
+        return out
     if done % LOG_EVERY == 0 or done == ITERS or done == 50:
         now = time.time()
         span = max(1, done - _t["last_step"])
@@ -385,6 +393,72 @@ def convert(ply: Path) -> None:
         raise SystemExit(f"splat-convert failed:\n{(r.stderr or '')[-2000:]}")
 
 
+# ---- prebuilt gsplat --------------------------------------------------------
+# gsplat compiles its CUDA code the first time it runs (10-20 min on Kaggle with
+# MAX_JOBS=1). The official pre-compiled wheels only cover older Python/torch
+# combinations than Kaggle's image, so instead we keep our OWN prebuilt copy:
+# after a run compiles it, the build folder is saved to out/gsplat_cache/, the
+# local scripts upload it as the dataset <user>/namma-gsplat-cache, and later
+# runs restore it before training. A fingerprint (Python, torch, CUDA, gsplat,
+# GPU arch) guards it: if Kaggle updates its image, the cache is ignored and
+# gsplat compiles as before (then a fresh cache is saved).
+TORCH_EXT = SCRATCH / "torch_ext"
+CACHE_META = "gsplat-cache.json"
+CACHE_TAR = "gsplat-cache.tar.gz"
+
+
+def gsplat_fingerprint() -> dict:
+    code = ("import json, sys, importlib.metadata as m, torch;"
+            "print(json.dumps({'python': sys.version.split()[0], 'torch': torch.__version__,"
+            " 'cuda': torch.version.cuda, 'gsplat': m.version('gsplat'), 'arch': '7.5'}))")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    try:
+        return json.loads((r.stdout or "").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {}
+
+
+def restore_gsplat_cache() -> bool:
+    """Point torch's extension builds at TORCH_EXT and fill it from a matching cache."""
+    os.environ["TORCH_EXTENSIONS_DIR"] = str(TORCH_EXT)
+    TORCH_EXT.mkdir(parents=True, exist_ok=True)
+    fp = gsplat_fingerprint()
+    for meta in sorted(INPUT.rglob(CACHE_META)):
+        try:
+            saved = json.loads(meta.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        tar = meta.parent / CACHE_TAR
+        if fp and saved.get("fingerprint") == fp and tar.exists():
+            with tarfile.open(tar) as tf:
+                try:
+                    tf.extractall(TORCH_EXT, filter="data")
+                except TypeError:  # Python < 3.12
+                    tf.extractall(TORCH_EXT)
+            log(f"[train] prebuilt gsplat restored ({fp.get('gsplat')}, torch {fp.get('torch')}) "
+                f"-- no CUDA compile this run")
+            return True
+        log(f"[train] gsplat cache in {meta.parent} is for {saved.get('fingerprint')}, "
+            f"this machine is {fp}; compiling instead")
+    log("[train] no prebuilt gsplat for this machine yet: compiling once (10-20 min); "
+        "it is saved for the next runs")
+    return False
+
+
+def save_gsplat_cache() -> None:
+    if not any(TORCH_EXT.rglob("*.so")):
+        return
+    dst = OUT / "gsplat_cache"
+    dst.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(dst / CACHE_TAR, "w:gz") as tf:
+        tf.add(TORCH_EXT, arcname=".")
+    (dst / CACHE_META).write_text(json.dumps({
+        "fingerprint": gsplat_fingerprint(),
+        "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }, indent=2), encoding="utf-8")
+    log(f"[train] saved prebuilt gsplat for next runs: {(dst / CACHE_TAR).stat().st_size / 1e6:.1f} MB")
+
+
 def collect() -> None:
     web = RUN / "web"
     if web.is_dir():
@@ -464,7 +538,14 @@ def main() -> None:
             ns_version = ensure_nerfstudio()
             log(f"nerfstudio {ns_version}")
             check_cuda()
+            had_cache = restore_gsplat_cache()
             config = train()
+            if not had_cache:
+                try:
+                    save_gsplat_cache()
+                except Exception:
+                    log("saving the gsplat cache failed (training result unaffected):\n"
+                        + traceback.format_exc())
             ply = export_splat(config)
             shutil.copy2(ply, OUT / "splat.ply")
             convert(ply)

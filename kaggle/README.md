@@ -76,3 +76,14 @@ A progress line appears every 250 steps. The full trainer output is saved as `tr
 To restart a running GPU notebook with different settings, run `resume_video.ps1 ... -Repush -Resolution 0.5 -Iterations 15000`.
 
 Kaggle can't continue a notebook from the middle (every run starts on a fresh machine). So if the GPU notebook itself failed, that one stage runs again from its start, but frames and SfM are still skipped.
+
+## Prebuilt gsplat (skips the 10–20 minute compile)
+
+Splat training uses gsplat, which compiles its GPU code the first time it runs. Every Kaggle run starts on a fresh machine, so that compile would happen each time. gsplat's official pre-compiled packages only cover older Python and PyTorch versions than Kaggle uses, so the pipeline builds its own instead:
+
+1. **First GPU run:** gsplat compiles as usual. The GPU notebook then saves the result as `out\gsplat_cache\`.
+2. **Upload:** after downloading the results, `push_video.ps1` / `resume_video.ps1` upload it as your dataset `<user>/namma-gsplat-cache`. The window prints `gsplat   prebuilt cache uploaded`.
+3. **Every later GPU run:** the notebook attaches that dataset and restores the build before training. The log says `[train] prebuilt gsplat restored`, and `[train] first step after …` shows how long setup took.
+
+The cache is labelled with the Python, PyTorch, CUDA and gsplat versions it was built for. If Kaggle updates its software, the cache no longer matches: gsplat compiles once more and a fresh cache replaces the old one. Nothing breaks either way. To force a rebuild, delete the `namma-gsplat-cache` dataset on kaggle.com.
+

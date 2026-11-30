@@ -119,10 +119,14 @@ def test_splat_metadata_is_valid_json_for_every_gpu_choice(script, shape):
     m = re.search(r'\$splatMeta = @"\n(.*?)\n"@', ps, re.S)
     assert m, "splat metadata here-string not found"
     body = m.group(1)
-    for var, val in {"$splatRef": "u/namma-splat-x", "$slug": "x", "$CodeDataset": "u/namma-code",
-                     "$captureDataset": "u/namma-capture-x", "$shapeLine": shape}.items():
-        body = body.replace(var, val)
-    meta = json.loads(body)
+    for cache in ("", ',\n    "u/namma-gsplat-cache"'):
+        b = body
+        for var, val in {"$splatRef": "u/namma-splat-x", "$slug": "x", "$CodeDataset": "u/namma-code",
+                         "$captureDataset": "u/namma-capture-x", "$shapeLine": shape,
+                         "$cacheLine": cache}.items():
+            b = b.replace(var, val)
+        meta = json.loads(b)
+        assert ("u/namma-gsplat-cache" in meta["dataset_sources"]) == bool(cache)
     assert meta["enable_gpu"] is True
     assert meta.get("machine_shape") == (shape.split('"')[3] if shape else None)
     assert "$Gpu" in ps and "'t4'" in ps
@@ -208,6 +212,7 @@ def test_train_snippet_logs_progress(tmp_path):
     assert r.returncode == 0, r.stderr
     lines = [l for l in r.stdout.splitlines() if l.startswith("[train]")]
     assert lines[0].startswith("[train] start: 1000 steps, 42 images at 800x1422 (res scale 0.5)")
+    assert any(l.startswith("[train] first step after") for l in lines)
     steps = [l for l in lines if l.startswith("[train] step")]
     assert [l.split()[2] for l in steps] == ["50/1000", "250/1000", "500/1000", "750/1000", "1000/1000"]
     assert "s/step now" in steps[0] and "ETA" in steps[0] and "123,456 gaussians" in steps[0]
@@ -222,3 +227,50 @@ def test_scripts_send_resolution_and_iterations():
         assert "NM_RES" in ps and "NM_ITERS" in ps
     src = KERNELS["splat"].read_text(encoding="utf-8")
     assert 'os.environ.get("NM_ITERS"' in src and 'os.environ.get("NM_RES"' in src
+
+
+
+def test_gsplat_cache_roundtrip(tmp_path, monkeypatch):
+    """A run that compiled gsplat saves the build; a matching later run restores it,
+    a run on a different image ignores it."""
+    mod = load(KERNELS["splat"], "k_cache")
+    fp = {"python": "3.13.1", "torch": "2.6.0", "cuda": "12.4", "gsplat": "1.4.0", "arch": "7.5"}
+    monkeypatch.setattr(mod, "gsplat_fingerprint", lambda: dict(fp))
+    monkeypatch.setattr(mod, "log", lambda m: None)
+    monkeypatch.setattr(mod, "OUT", tmp_path / "out1")
+    monkeypatch.setattr(mod, "INPUT", tmp_path / "input_empty")
+    (tmp_path / "input_empty").mkdir()
+    # run 1: nothing cached -> "compile" -> save
+    monkeypatch.setattr(mod, "TORCH_EXT", tmp_path / "ext1")
+    assert mod.restore_gsplat_cache() is False
+    assert os.environ["TORCH_EXTENSIONS_DIR"] == str(tmp_path / "ext1")
+    so = tmp_path / "ext1" / "gsplat_cuda" / "gsplat_cuda.so"
+    so.parent.mkdir(parents=True)
+    so.write_bytes(b"ELF...")
+    (so.parent / ".ninja_log").write_text("log")
+    mod.save_gsplat_cache()
+    saved = tmp_path / "out1" / "gsplat_cache"
+    assert (saved / "gsplat-cache.tar.gz").exists()
+    # run 2: the saved cache is attached as a dataset -> restored, no compile
+    ds = tmp_path / "input" / "datasets" / "u" / "namma-gsplat-cache"
+    ds.mkdir(parents=True)
+    for f in saved.iterdir():
+        (ds / f.name).write_bytes(f.read_bytes())
+    monkeypatch.setattr(mod, "INPUT", tmp_path / "input")
+    monkeypatch.setattr(mod, "TORCH_EXT", tmp_path / "ext2")
+    assert mod.restore_gsplat_cache() is True
+    assert (tmp_path / "ext2" / "gsplat_cuda" / "gsplat_cuda.so").read_bytes() == b"ELF..."
+    assert (tmp_path / "ext2" / "gsplat_cuda" / ".ninja_log").exists()
+    # run 3: Kaggle updated torch -> cache ignored
+    fp["torch"] = "2.7.0"
+    monkeypatch.setattr(mod, "TORCH_EXT", tmp_path / "ext3")
+    assert mod.restore_gsplat_cache() is False
+    assert not any((tmp_path / "ext3").rglob("*.so"))
+
+
+def test_scripts_publish_and_attach_the_cache():
+    for script in ("push_video.ps1", "resume_video.ps1"):
+        ps = (ROOT / "kaggle" / "tools" / script).read_text(encoding="utf-8")
+        assert "Publish-GsplatCache $splatName" in ps
+        assert ps.index("$cacheLine = Get-GsplatCacheSourceLine") < ps.index('"$captureDataset"$cacheLine')
+        assert ps.index("function Publish-GsplatCache") < ps.index("Publish-GsplatCache $splatName")
