@@ -15,6 +15,8 @@
 #
 # -Name is the same name you gave push_video.ps1.
 # -From forces a starting point: fetch (re-download stage 1), capture, splat.
+# -Repush: the splat kernel is stuck in Kaggle's queue -> delete it and push it
+#          again (with -Gpu t4 by default), which usually starts it at once.
 # Note: a Kaggle kernel cannot pick up half-way through itself (each run is a
 # fresh machine), so if the GPU kernel crashed it is run again from its start;
 # stages 1-2 are still skipped.
@@ -26,6 +28,10 @@ param(
     [ValidateSet('largest', 'lowest')][string]$Floor = 'largest',
     [switch]$CleanSplat,
     [ValidatePattern('^(auto|\d+(\.\d+)?)$')][string]$Ceiling = 'auto',
+    # GPU type for the splat kernel. Without an explicit machine_shape Kaggle picks its
+    # default GPU pool, which can sit in the queue for hours; t4 asks for 2x Tesla T4.
+    [ValidateSet('t4', 'p100', 'any')][string]$Gpu = 't4',
+    [switch]$Repush,
     [int]$TimeoutMinutes = 300,
     [switch]$DryRun
 )
@@ -47,6 +53,11 @@ $splatWeb = Join-Path $NammaRoot "kaggle\out\$splatName\out\web"
 $marker = Join-Path $NammaRoot "kaggle\out\$pipeName\capture_uploaded.txt"
 $needed = @('frames.zip', 'transforms.json', 'sparse.ply', 'poses.json', 'sparse_txt.zip')
 
+$shapeLine = switch ($Gpu) {
+    't4'   { '  "machine_shape": "NvidiaTeslaT4",' }
+    'p100' { '  "machine_shape": "NvidiaTeslaP100",' }
+    default { '' }
+}
 $NmSettings = [ordered]@{ NM_FEATURES = $Features; NM_FLOOR = $Floor }
 if ($CleanSplat) {
     $NmSettings['NM_SPLAT_CLEAN'] = '1'
@@ -61,7 +72,8 @@ function Get-KernelState([string]$Ref) {
     $rc = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
     if ($rc -ne 0 -or $text -match '404|[Nn]ot [Ff]ound') { return 'missing' }
-    if ($text -match 'RUNNING|QUEUED') { return 'running' }
+    if ($text -match 'QUEUED') { return 'queued' }
+    if ($text -match 'RUNNING') { return 'running' }
     if ($text -match 'COMPLETE') { return 'complete' }
     if ($text -match 'ERROR') { return 'error' }
     if ($text -match 'CANCEL') { return 'cancelled' }
@@ -136,7 +148,8 @@ $splatState = if ($DryRun -and -not (Get-Command kaggle -ErrorAction SilentlyCon
 $step = $From
 if ($step -eq 'auto') {
     if ($haveSplat) { $step = 'done' }
-    elseif ($splatState -eq 'running') { $step = 'watch-splat' }
+    elseif ($splatState -eq 'queued' -and $Repush) { $step = 'repush' }
+    elseif ($splatState -eq 'queued' -or $splatState -eq 'running') { $step = 'watch-splat' }
     elseif ($splatState -eq 'complete') { $step = 'fetch-splat' }
     elseif (-not $havePipe) { $step = 'fetch' }
     elseif (-not $uploaded) { $step = 'capture' }
@@ -148,7 +161,8 @@ Write-Host ("found    stage-1 outputs: {0} | capture uploaded: {1} | splat kerne
     ($(if ($haveSplat) { 'yes' } else { 'no' })))
 $plan = @{
     'done'        = 'nothing to do: the splat result is already here'
-    'watch-splat' = 'splat kernel is still running on Kaggle -> wait for it and download'
+    'watch-splat' = 'splat kernel is queued or running on Kaggle -> wait for it and download'
+    'repush'      = 'splat kernel is stuck in the queue -> delete it on Kaggle and push it again'
     'fetch-splat' = 'splat kernel finished on Kaggle -> download its result'
     'fetch'       = 'download stage-1 (frames + SfM) outputs, then upload capture, then run the splat kernel'
     'capture'     = 'skip frames + SfM -> upload capture dataset, then run the splat kernel'
@@ -158,6 +172,23 @@ Write-Host "plan     $($plan[$step])"
 if ($DryRun) { Write-Host "dry run: no Kaggle changes made"; return }
 
 if ($step -eq 'done') { Show-Done; return }
+if ($splatState -eq 'queued' -and $step -eq 'watch-splat') {
+    Write-Host "note     still queued? Ctrl+C, then re-run with -Repush to restart it on a $Gpu GPU"
+}
+
+# ---------------------------------------------------------------- stuck in the queue: delete + push again
+
+if ($step -eq 'repush') {
+    $ErrorActionPreference = 'Continue'
+    kaggle kernels delete $splatRef --yes
+    $rc = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($rc -ne 0) {
+        throw "could not delete $splatRef (rc=$rc). Delete it on kaggle.com (Your Work -> Code -> namma-splat-$slug -> Delete), then run this again with -From splat."
+    }
+    Start-Sleep -Seconds 10
+    $step = 'splat'
+}
 
 # ---------------------------------------------------------------- stage 1: fetch only (never re-run)
 
@@ -201,6 +232,7 @@ if ($step -eq 'splat') {
   "kernel_type": "script",
   "is_private": true,
   "enable_gpu": true,
+$shapeLine
   "enable_internet": true,
   "dataset_sources": [
     "$CodeDataset",

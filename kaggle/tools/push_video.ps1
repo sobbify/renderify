@@ -24,7 +24,10 @@ param(
     [ValidateSet('largest', 'lowest')][string]$Floor = 'largest',
     [switch]$CleanSplat,
     # Metres above the floor, or 'auto' to find the ceiling in the scan (used with -CleanSplat).
-    [ValidatePattern('^(auto|\d+(\.\d+)?)$')][string]$Ceiling = 'auto'
+    [ValidatePattern('^(auto|\d+(\.\d+)?)$')][string]$Ceiling = 'auto',
+    # GPU type for the splat kernel. Without an explicit machine_shape Kaggle picks its
+    # default GPU pool, which can sit in the queue for hours; t4 asks for 2x Tesla T4.
+    [ValidateSet('t4', 'p100', 'any')][string]$Gpu = 't4'
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\config.ps1')
@@ -34,6 +37,11 @@ $env:PYTHONUTF8 = '1'
 # Settings travel to Kaggle inside the kernel file: Kaggle script kernels do
 # not receive environment variables from this machine, so the staged copy gets
 # os.environ.setdefault(...) lines in place of the kernel's @@NM_SETTINGS@@ marker.
+$shapeLine = switch ($Gpu) {
+    't4'   { '  "machine_shape": "NvidiaTeslaT4",' }
+    'p100' { '  "machine_shape": "NvidiaTeslaP100",' }
+    default { '' }
+}
 $NmSettings = [ordered]@{ NM_FEATURES = $Features; NM_FLOOR = $Floor }
 if ($CleanSplat) {
     $NmSettings['NM_SPLAT_CLEAN'] = '1'
@@ -142,7 +150,7 @@ if ($ffprobe -and (Test-Path $ffprobe)) {
 Write-Host "video    $Video ($sizeMb MB)"
 Write-Host "dataset  $videoDataset"
 Write-Host "kernel   $kernelRef"
-if ($Splat) { Write-Host "splat    $splatRef (after CPU stage)" }
+if ($Splat) { Write-Host "splat    $splatRef (after CPU stage, GPU: $Gpu)" }
 Write-Host ("settings " + (($NmSettings.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' '))
 if ($DryRun) {
     Write-Host "dry run: would upload + push the kernels; no Kaggle calls made"
@@ -267,6 +275,7 @@ $splatMeta = @"
   "kernel_type": "script",
   "is_private": true,
   "enable_gpu": true,
+$shapeLine
   "enable_internet": true,
   "dataset_sources": [
     "$CodeDataset",

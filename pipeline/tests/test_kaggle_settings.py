@@ -108,3 +108,28 @@ def test_pipeline_kernel_defers_floorless_geometry(tmp_path, monkeypatch):
     assert "status      ok" in text
     assert "deferred" in text and "39%" in text
     assert calls == ["frames", "sfm", "geometry", "qa"]          # no package without nav
+
+
+@pytest.mark.parametrize("script", ["push_video.ps1", "resume_video.ps1"])
+@pytest.mark.parametrize("shape", ['  "machine_shape": "NvidiaTeslaT4",', '  "machine_shape": "NvidiaTeslaP100",', ""])
+def test_splat_metadata_is_valid_json_for_every_gpu_choice(script, shape):
+    import json
+    import re
+    ps = (ROOT / "kaggle" / "tools" / script).read_text(encoding="utf-8")
+    m = re.search(r'\$splatMeta = @"\n(.*?)\n"@', ps, re.S)
+    assert m, "splat metadata here-string not found"
+    body = m.group(1)
+    for var, val in {"$splatRef": "u/namma-splat-x", "$slug": "x", "$CodeDataset": "u/namma-code",
+                     "$captureDataset": "u/namma-capture-x", "$shapeLine": shape}.items():
+        body = body.replace(var, val)
+    meta = json.loads(body)
+    assert meta["enable_gpu"] is True
+    assert meta.get("machine_shape") == (shape.split('"')[3] if shape else None)
+    assert "$Gpu" in ps and "'t4'" in ps
+
+
+def test_resume_repush_deletes_then_pushes():
+    ps = (ROOT / "kaggle" / "tools" / "resume_video.ps1").read_text(encoding="utf-8")
+    assert "kaggle kernels delete $splatRef --yes" in ps
+    assert ps.index("kaggle kernels delete") < ps.index("kaggle kernels push")
+    assert "return 'queued'" in ps

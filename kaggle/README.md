@@ -51,4 +51,8 @@ Use the same `-Name` you gave `push_video.ps1`. The script checks what already e
 
 `-From fetch|capture|splat` forces a starting point.
 
+If the GPU notebook sits in **Queued** for a long time, press Ctrl+C and run the same command with `-Repush`. This deletes the stuck notebook on Kaggle and pushes it again.
+
+Both `push_video.ps1` and `resume_video.ps1` now ask for **2× Tesla T4** GPUs by default (`-Gpu t4`). Before, Kaggle's default GPU pool could queue for hours. Use `-Gpu p100` or `-Gpu any` to choose differently.
+
 Kaggle can't continue a notebook from the middle (every run starts on a fresh machine). So if the GPU notebook itself failed, that one stage runs again from its start, but frames and SfM are still skipped.
