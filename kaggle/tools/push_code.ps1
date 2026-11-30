@@ -18,8 +18,19 @@ tar -cf $tar -C $src .
 if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 Write-Host ("code.tar: {0:N0} bytes" -f (Get-Item $tar).Length)
 
-Copy-Item (Join-Path $NammaRoot 'kaggle\datasets\namma-code\dataset-metadata.json') `
-          (Join-Path $upload 'dataset-metadata.json') -Force
+# Write the metadata for YOUR account ($CodeDataset comes from config.ps1 /
+# config.local.ps1). The committed kaggle/datasets/namma-code/dataset-metadata.json
+# names the original workspace, so copying it uploaded to the wrong owner.
+$codeMeta = @"
+{
+  "title": "Namma Space Code",
+  "id": "$CodeDataset",
+  "licenses": [{"name": "other"}]
+}
+"@
+[System.IO.File]::WriteAllText((Join-Path $upload 'dataset-metadata.json'), $codeMeta,
+    (New-Object System.Text.UTF8Encoding($false)))
+Write-Host "dataset  $CodeDataset"
 
 $oldPref = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'   
