@@ -24,7 +24,7 @@ You can also set the `NAMMA_KAGGLE_USER` environment variable instead. `push_vid
 
 | Option | Effect |
 |---|---|
-| `-Features disk_lightglue` | Learned SfM features |
+| `-Features disk_lightglue` | Learned SfM features. The first (frames + SfM) notebook then gets a GPU too, because this matching is GPU code and takes hours on a CPU |
 | `-Floor lowest` | Ignores beds and tables when finding the floor |
 | `-CleanSplat` | Removes splat spikes and floaters |
 | `-Ceiling <m>` or `-Ceiling auto` | Cut height above the floor for `-CleanSplat`. Default `auto`: found from the scan, just above the real ceiling |
@@ -86,4 +86,8 @@ Splat training uses gsplat, which compiles its GPU code the first time it runs. 
 3. **Every later GPU run:** the notebook attaches that dataset and restores the build before training. The log says `[train] prebuilt gsplat restored`, and `[train] first step after …` shows how long setup took.
 
 The cache is labelled with the Python, PyTorch, CUDA and gsplat versions it was built for. If Kaggle updates its software, the cache no longer matches: gsplat compiles once more and a fresh cache replaces the old one. Nothing breaks either way. To force a rebuild, delete the `namma-gsplat-cache` dataset on kaggle.com.
+
+## Re-running the same video
+
+`push_video.ps1 ... -ReuseVideo` skips uploading the video again if its Kaggle dataset already exists. Use it to retry the same capture with different options.
 

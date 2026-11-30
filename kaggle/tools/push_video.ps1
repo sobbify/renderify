@@ -31,7 +31,10 @@ param(
     # pixels per step) and number of steps. Lower = faster, softer.
     [ValidateRange(0.1, 1.0)][double]$Resolution = 0.5,
     [ValidateRange(1000, 100000)][int]$Iterations = 25000,
-    [ValidateSet('t4', 'p100', 'any')][string]$Gpu = 't4'
+    [ValidateSet('t4', 'p100', 'any')][string]$Gpu = 't4',
+    # Skip uploading the video again when its Kaggle dataset already exists
+    # (e.g. re-running the same capture with different options).
+    [switch]$ReuseVideo
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\config.ps1')
@@ -208,6 +211,9 @@ if ($DryRun) {
 }
 
 
+if ($ReuseVideo -and (Test-DatasetExists $videoDataset)) {
+    Write-Host "video    reusing $videoDataset (no upload)"
+} else {
 $stage = Join-Path $NammaRoot "kaggle\staging\video_$($slug -replace '-', '_')"
 Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
@@ -237,6 +243,7 @@ if ($exists) {
     kaggle datasets create -p $stage
 }
 if ($LASTEXITCODE -ne 0) { throw "video dataset upload failed ($LASTEXITCODE)" }
+}
 
 
 
@@ -250,6 +257,14 @@ Remove-Item -Recurse -Force $kernelStage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $kernelStage | Out-Null
 Copy-KernelWithSettings (Join-Path $NammaRoot 'kaggle\kernels\namma_pipeline\namma_pipeline.py') $kernelStage $NmSettings
 
+# Learned SfM features (DISK + LightGlue) are GPU code: on a CPU-only kernel
+# they take hours for a few hundred frames. Give that stage a GPU when used.
+if ($Features -eq 'disk_lightglue') {
+    $pipeGpu = 'true'; $pipeShapeLine = $shapeLine
+    Write-Host "pipeline GPU ($Gpu) for learned SfM features"
+} else {
+    $pipeGpu = 'false'; $pipeShapeLine = ''
+}
 $kernelMeta = @"
 {
   "id": "$kernelRef",
@@ -258,7 +273,8 @@ $kernelMeta = @"
   "language": "python",
   "kernel_type": "script",
   "is_private": true,
-  "enable_gpu": false,
+  "enable_gpu": $pipeGpu,
+$pipeShapeLine
   "enable_internet": true,
   "dataset_sources": [
     "$CodeDataset",

@@ -274,3 +274,17 @@ def test_scripts_publish_and_attach_the_cache():
         assert "Publish-GsplatCache $splatName" in ps
         assert ps.index("$cacheLine = Get-GsplatCacheSourceLine") < ps.index('"$captureDataset"$cacheLine')
         assert ps.index("function Publish-GsplatCache") < ps.index("Publish-GsplatCache $splatName")
+
+
+@pytest.mark.parametrize("gpu,shape", [("true", '  "machine_shape": "NvidiaTeslaT4",'), ("false", "")])
+def test_pipeline_metadata_json_with_and_without_gpu(gpu, shape):
+    import json
+    import re
+    ps = (ROOT / "kaggle" / "tools" / "push_video.ps1").read_text(encoding="utf-8")
+    body = re.search(r'\$kernelMeta = @"\n(.*?)\n"@', ps, re.S).group(1)
+    for var, val in {"$kernelRef": "u/namma-pipeline-x", "$slug": "x", "$CodeDataset": "u/namma-code",
+                     "$videoDataset": "u/namma-x-video", "$pipeGpu": gpu, "$pipeShapeLine": shape}.items():
+        body = body.replace(var, val)
+    meta = json.loads(body)
+    assert meta["enable_gpu"] is (gpu == "true")
+    assert "if ($Features -eq 'disk_lightglue')" in ps and "[switch]$ReuseVideo" in ps

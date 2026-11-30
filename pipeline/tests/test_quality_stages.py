@@ -233,3 +233,14 @@ def test_cli_accepts_auto_and_rejects_junk(tmp_path):
     r = subprocess.run([sys.executable, "-m", "namma.cli", "splat-convert", "missing.ply", str(tmp_path / "o.splat"),
                         "--nav", "x.json", "--ceiling", "high"], cwd=pipeline, capture_output=True, text=True)
     assert r.returncode == 2 and "--ceiling must be" in r.stderr
+
+
+def test_learned_sfm_progress_lines(capsys, monkeypatch):
+    clock = iter([0.0, 0.0] + [float(i) for i in range(1, 200)])
+    monkeypatch.setattr(learned_sfm.time, "time", lambda: next(clock))
+    p = learned_sfm.Progress("disk", 100, every=25, seconds=1e9)
+    for n in range(1, 101):
+        p.tick(n)
+    out = [l for l in capsys.readouterr().out.splitlines() if l]
+    assert [l.split()[1] for l in out] == ["25/100", "50/100", "75/100", "100/100"]
+    assert "ETA" in out[0] and "s each" in out[0]

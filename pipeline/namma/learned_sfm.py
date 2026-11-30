@@ -39,6 +39,23 @@ DEFAULT_RESIZE = 1024          # longest image side fed to DISK
 MIN_MATCHES_TO_KEEP = 15
 
 
+class Progress:
+    """One line every `every` items or `seconds`, with rate and ETA (batch logs, not a bar)."""
+
+    def __init__(self, label: str, total: int, every: int, seconds: float = 60.0):
+        self.label, self.total, self.every, self.seconds = label, total, max(1, every), seconds
+        self.t0 = self.last = time.time()
+
+    def tick(self, done: int) -> None:
+        now = time.time()
+        if done != self.total and done % self.every and now - self.last < self.seconds:
+            return
+        self.last = now
+        rate = (now - self.t0) / max(done, 1)
+        print(f"[sfm][{self.label}] {done}/{self.total} ({100 * done / max(self.total, 1):.0f}%), "
+              f"{rate:.2f} s each, ETA {(self.total - done) * rate / 60:.1f} min", flush=True)
+
+
 @dataclass
 class LearnedReport:
     features: str = "disk_lightglue"
@@ -147,8 +164,11 @@ def extract_and_match(
     # 1. features
     t0 = time.time()
     feats: list[dict[str, Any]] = []
+    print(f"[sfm][disk] extracting up to {max_keypoints} keypoints from {len(images)} images on {dev}",
+          flush=True)
+    prog = Progress("disk", len(images), every=25)
     with torch.inference_mode():
-        for im in images:
+        for n_done, im in enumerate(images, 1):
             rgb, scale = _read_rgb(image_dir / im.name, max_side)
             t = torch.from_numpy(rgb).permute(2, 0, 1)[None].to(dev)
             f = disk(t, n=max_keypoints, window_size=5, score_threshold=0.0, pad_if_not_divisible=True)[0]
@@ -160,6 +180,7 @@ def extract_and_match(
                 "hw": tuple(t.shape[-2:]),
             })
             db.write_keypoints(im.image_id, to_colmap_keypoints(kp.cpu().numpy(), scale))
+            prog.tick(n_done)
     report.extract_seconds = round(time.time() - t0, 1)
     report.mean_keypoints = round(float(np.mean([len(f["kp"]) for f in feats])) if feats else 0.0, 1)
 
@@ -169,8 +190,12 @@ def extract_and_match(
     report.pairs = len(pairs)
     counts = []
     pair_lines = []
+    print(f"[sfm][lightglue] matching {len(pairs)} image pairs on {dev}", flush=True)
+    prog = Progress("lightglue", len(pairs), every=250)
     with torch.inference_mode():
-        for i, j in pairs:
+        for n_done, (i, j) in enumerate(pairs, 1):
+            if n_done > 1:
+                prog.tick(n_done - 1)
             a, b = feats[i], feats[j]
             if not len(a["kp"]) or not len(b["kp"]):
                 continue
@@ -181,6 +206,7 @@ def extract_and_match(
             db.write_matches(images[i].image_id, images[j].image_id, m)
             pair_lines.append(f"{images[i].name} {images[j].name}")
             counts.append(len(m))
+    prog.tick(len(pairs))
     report.pairs_with_matches = len(counts)
     report.mean_matches = round(float(np.mean(counts)) if counts else 0.0, 1)
     db.close()
