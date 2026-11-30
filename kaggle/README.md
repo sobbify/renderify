@@ -10,7 +10,7 @@ Read the PowerShell helpers before use. They assume the Kaggle CLI is already au
 
 ## Your Kaggle account
 
-The helpers default to the original workspace's username. Set yours once in `kaggle/config.local.ps1`, which git ignores:
+The helpers use the Kaggle account `harshitbery` by default. To use a different account, set it in `kaggle/config.local.ps1`, which git ignores:
 
 ```powershell
 $script:NammaUser = "your-kaggle-name"

@@ -15,6 +15,6 @@ $script:NammaRoot   = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 #   $script:NammaUser = "your-kaggle-name"
 # or with the NAMMA_KAGGLE_USER environment variable. Values set there win.
 if (-not $script:NammaUser) { $script:NammaUser = $env:NAMMA_KAGGLE_USER }
-if (-not $script:NammaUser) { $script:NammaUser = "shashankdev09" }
+if (-not $script:NammaUser) { $script:NammaUser = "harshitbery" }
 if (-not $script:CodeDataset) { $script:CodeDataset = "$script:NammaUser/namma-code" }
 if (-not $script:VideoDataset) { $script:VideoDataset = "$script:NammaUser/metro-walk-video-v1" }

@@ -20,7 +20,7 @@ Write-Host ("code.tar: {0:N0} bytes" -f (Get-Item $tar).Length)
 
 # Write the metadata for YOUR account ($CodeDataset comes from config.ps1 /
 # config.local.ps1). The committed kaggle/datasets/namma-code/dataset-metadata.json
-# names the original workspace, so copying it uploaded to the wrong owner.
+# is only a template; generating it keeps uploads on the configured account.
 $codeMeta = @"
 {
   "title": "Namma Space Code",
