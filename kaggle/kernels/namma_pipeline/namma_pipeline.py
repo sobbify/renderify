@@ -120,7 +120,8 @@ def collect() -> None:
     log(f"out: {sorted(p.name for p in OUT.iterdir())}")
 
 
-def summary(pycolmap_version: str, video: Path, t_seconds: float, error: str | None) -> None:
+def summary(pycolmap_version: str, video: Path, t_seconds: float, error: str | None,
+            notes: list[str] | None = None) -> None:
     lines = [
         "namma pipeline kernel v2",
         f"python      {sys.version.split()[0]}",
@@ -132,6 +133,8 @@ def summary(pycolmap_version: str, video: Path, t_seconds: float, error: str | N
         f"elapsed_s   {t_seconds:.1f}",
         f"status      {'error' if error else 'ok'}",
     ]
+    for n in notes or []:
+        lines.append(f"note        {n}")
     if error:
         lines.append(error)
     (OUT / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -142,6 +145,7 @@ def main() -> None:
     video = Path("/kaggle/input/__none__.mp4")
     pycolmap_version = ""
     error = None
+    notes: list[str] = []
     try:
         stage_code()
         pycolmap_version = ensure_pycolmap()
@@ -155,9 +159,23 @@ def main() -> None:
             except ImportError:
                 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "kornia"], check=False)
         run_stage(["sfm", str(RUN), "--features", FEATURES])
-        run_stage(["geometry", str(RUN), "--floor", FLOOR])
+        sfm_rep = RUN / "sfm" / "sfm_report.json"
+        if sfm_rep.exists():
+            notes += [f"sfm: {w}" for w in json.loads(sfm_rep.read_text(encoding="utf-8")).get("warnings", [])]
+        # The sparse SfM cloud often has no floor (plain or glossy floors give
+        # SIFT nothing to hold on to). That is not fatal: the GPU splat kernel
+        # rebuilds the nav map from dense metric depth, which does see floors.
+        try:
+            run_stage(["geometry", str(RUN), "--floor", FLOOR])
+        except subprocess.CalledProcessError:
+            notes.append("geometry: no floor in the sparse cloud -- deferred to the splat "
+                         "kernel's dense-depth geometry")
+            log("GEOMETRY deferred: no floor plane in the sparse cloud")
         run_stage(["qa", str(RUN)])
-        run_stage(["package", str(RUN)])
+        if (RUN / "nav" / "nav.json").exists():
+            run_stage(["package", str(RUN)])
+        else:
+            notes.append("package: skipped until a nav map exists")
     except BaseException:  
         error = traceback.format_exc()
         log("ERROR:\n" + error)
@@ -166,7 +184,7 @@ def main() -> None:
             collect()
         except Exception:
             log("collect failed:\n" + traceback.format_exc())
-        summary(pycolmap_version, video, time.time() - t0, error)
+        summary(pycolmap_version, video, time.time() - t0, error, notes)
         log("done")
 
 

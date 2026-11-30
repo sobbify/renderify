@@ -24,17 +24,78 @@ param(
     [ValidateSet('largest', 'lowest')][string]$Floor = 'largest',
     [switch]$CleanSplat,
     # Metres above the floor, or 'auto' to find the ceiling in the scan (used with -CleanSplat).
-    [ValidatePattern('^(auto|\d+(\.\d+)?)$')][string]$Ceiling = 'auto'
+    [ValidatePattern('^(auto|\d+(\.\d+)?)$')][string]$Ceiling = 'auto',
+    # GPU type for the splat kernel. Without an explicit machine_shape Kaggle picks its
+    # default GPU pool, which can sit in the queue for hours; t4 asks for 2x Tesla T4.
+    # Splat training: image scale (1.0 = full frames; 0.5 = half width and height, ~4x fewer
+    # pixels per step) and number of steps. Lower = faster, softer.
+    [ValidateRange(0.1, 1.0)][double]$Resolution = 0.5,
+    [ValidateRange(1000, 100000)][int]$Iterations = 25000,
+    [ValidateSet('t4', 'p100', 'any')][string]$Gpu = 't4',
+    # Skip uploading the video again when its Kaggle dataset already exists
+    # (e.g. re-running the same capture with different options).
+    [switch]$ReuseVideo
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\config.ps1')
 $env:PYTHONIOENCODING = 'utf-8'
 $env:PYTHONUTF8 = '1'
 
+# Prebuilt gsplat cache (see kaggle/kernels/namma_splat/namma_splat.py): a GPU run
+# that had to compile gsplat saves the build in out\gsplat_cache\; we upload it as
+# <user>/namma-gsplat-cache and attach it to later splat kernels.
+$GsplatCacheDataset = "$NammaUser/namma-gsplat-cache"
+function Test-DatasetExists([string]$Dataset) {
+    $ErrorActionPreference = 'Continue'
+    kaggle datasets files $Dataset 1>$null 2>$null
+    $ok = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = 'Stop'
+    return $ok
+}
+function Get-GsplatCacheSourceLine {
+    if (Test-DatasetExists $GsplatCacheDataset) {
+        Write-Host "gsplat   prebuilt cache attached ($GsplatCacheDataset)"
+        return ",`n    ""$GsplatCacheDataset"""
+    }
+    Write-Host "gsplat   no prebuilt cache yet: this run compiles it once and saves it"
+    return ''
+}
+function Publish-GsplatCache([string]$KernelName) {
+    $src = Join-Path $NammaRoot "kaggle\out\$KernelName\out\gsplat_cache"
+    if (-not (Test-Path (Join-Path $src 'gsplat-cache.json'))) { return }
+    $stage = Join-Path $NammaRoot 'kaggle\staging\gsplat_cache'
+    Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force -Path $stage | Out-Null
+    Copy-Item (Join-Path $src '*') $stage -Force
+    $meta = "{`n  ""title"": ""Namma gsplat prebuilt"",`n  ""id"": ""$GsplatCacheDataset"",`n  ""licenses"": [{""name"": ""other""}]`n}"
+    [System.IO.File]::WriteAllText((Join-Path $stage 'dataset-metadata.json'), $meta,
+        (New-Object System.Text.UTF8Encoding($false)))
+    $ErrorActionPreference = 'Continue'
+    if (Test-DatasetExists $GsplatCacheDataset) {
+        kaggle datasets version -p $stage -m "gsplat build $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
+    } else {
+        kaggle datasets create -p $stage
+    }
+    $rc = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($rc -eq 0) { Write-Host "gsplat   prebuilt cache uploaded: next GPU runs skip the 10-20 min compile" }
+    else { Write-Host "gsplat   cache upload failed (rc=$rc); next run will compile again" }
+}
+
 # Settings travel to Kaggle inside the kernel file: Kaggle script kernels do
 # not receive environment variables from this machine, so the staged copy gets
 # os.environ.setdefault(...) lines in place of the kernel's @@NM_SETTINGS@@ marker.
-$NmSettings = [ordered]@{ NM_FEATURES = $Features; NM_FLOOR = $Floor }
+$shapeLine = switch ($Gpu) {
+    't4'   { '  "machine_shape": "NvidiaTeslaT4",' }
+    'p100' { '  "machine_shape": "NvidiaTeslaP100",' }
+    default { '' }
+}
+$NmSettings = [ordered]@{
+    NM_FEATURES = $Features
+    NM_FLOOR    = $Floor
+    NM_RES      = $Resolution.ToString([Globalization.CultureInfo]::InvariantCulture)
+    NM_ITERS    = [string]$Iterations
+}
 if ($CleanSplat) {
     $NmSettings['NM_SPLAT_CLEAN'] = '1'
     $NmSettings['NM_CEILING'] = $Ceiling.ToLowerInvariant()
@@ -142,7 +203,7 @@ if ($ffprobe -and (Test-Path $ffprobe)) {
 Write-Host "video    $Video ($sizeMb MB)"
 Write-Host "dataset  $videoDataset"
 Write-Host "kernel   $kernelRef"
-if ($Splat) { Write-Host "splat    $splatRef (after CPU stage)" }
+if ($Splat) { Write-Host "splat    $splatRef (after CPU stage, GPU: $Gpu)" }
 Write-Host ("settings " + (($NmSettings.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' '))
 if ($DryRun) {
     Write-Host "dry run: would upload + push the kernels; no Kaggle calls made"
@@ -150,6 +211,9 @@ if ($DryRun) {
 }
 
 
+if ($ReuseVideo -and (Test-DatasetExists $videoDataset)) {
+    Write-Host "video    reusing $videoDataset (no upload)"
+} else {
 $stage = Join-Path $NammaRoot "kaggle\staging\video_$($slug -replace '-', '_')"
 Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
@@ -179,6 +243,7 @@ if ($exists) {
     kaggle datasets create -p $stage
 }
 if ($LASTEXITCODE -ne 0) { throw "video dataset upload failed ($LASTEXITCODE)" }
+}
 
 
 
@@ -192,6 +257,14 @@ Remove-Item -Recurse -Force $kernelStage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $kernelStage | Out-Null
 Copy-KernelWithSettings (Join-Path $NammaRoot 'kaggle\kernels\namma_pipeline\namma_pipeline.py') $kernelStage $NmSettings
 
+# Learned SfM features (DISK + LightGlue) are GPU code: on a CPU-only kernel
+# they take hours for a few hundred frames. Give that stage a GPU when used.
+if ($Features -eq 'disk_lightglue') {
+    $pipeGpu = 'true'; $pipeShapeLine = $shapeLine
+    Write-Host "pipeline GPU ($Gpu) for learned SfM features"
+} else {
+    $pipeGpu = 'false'; $pipeShapeLine = ''
+}
 $kernelMeta = @"
 {
   "id": "$kernelRef",
@@ -200,7 +273,8 @@ $kernelMeta = @"
   "language": "python",
   "kernel_type": "script",
   "is_private": true,
-  "enable_gpu": false,
+  "enable_gpu": $pipeGpu,
+$pipeShapeLine
   "enable_internet": true,
   "dataset_sources": [
     "$CodeDataset",
@@ -258,6 +332,7 @@ Remove-Item -Recurse -Force $splatStage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $splatStage | Out-Null
 Copy-KernelWithSettings (Join-Path $NammaRoot 'kaggle\kernels\namma_splat\namma_splat.py') $splatStage $NmSettings
 
+$cacheLine = Get-GsplatCacheSourceLine
 $splatMeta = @"
 {
   "id": "$splatRef",
@@ -267,10 +342,11 @@ $splatMeta = @"
   "kernel_type": "script",
   "is_private": true,
   "enable_gpu": true,
+$shapeLine
   "enable_internet": true,
   "dataset_sources": [
     "$CodeDataset",
-    "$captureDataset"
+    "$captureDataset"$cacheLine
   ],
   "competition_sources": [],
   "kernel_sources": []
@@ -283,6 +359,7 @@ kaggle kernels push -p $splatStage
 if ($LASTEXITCODE -ne 0) { throw "splat kernel push failed ($LASTEXITCODE)" }
 
 & (Join-Path $PSScriptRoot 'fetch_output.ps1') -Name $splatName -Watch -TimeoutMinutes 300
+Publish-GsplatCache $splatName
 $splatFile = Join-Path $NammaRoot "kaggle\out\$splatName\out\web\splat.splat"
 if (-not (Test-Path $splatFile)) {
     throw "splat kernel produced no web/splat.splat; inspect kaggle\out\$splatName"

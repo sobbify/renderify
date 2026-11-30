@@ -179,6 +179,36 @@ import copy
 import sys
 from pathlib import Path
 
+
+# ---- prebuilt gsplat: hand the compiled module to gsplat directly -------------
+# gsplat.cuda._backend first tries `from gsplat import csrc`; only if that fails
+# does it JIT-compile through torch's ninja build, which can decide a restored
+# build dir is stale and recompile for ~30 min. Registering our compiled
+# gsplat_cuda.so as gsplat.csrc skips that path entirely.
+def _preload_gsplat():
+    import importlib.machinery
+    import importlib.util
+    import os as _os
+    import sys as _sys
+    ext = _os.environ.get("TORCH_EXTENSIONS_DIR")
+    so = _os.path.join(ext, "gsplat_cuda", "gsplat_cuda.so") if ext else ""
+    if not so or not _os.path.exists(so):
+        return
+    try:
+        import torch  # noqa: F401  (libtorch must be loaded before the extension)
+        loader = importlib.machinery.ExtensionFileLoader("gsplat_cuda", so)
+        spec = importlib.util.spec_from_loader("gsplat_cuda", loader, origin=so)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        _sys.modules["gsplat.csrc"] = mod
+        print(f"[train] gsplat CUDA: using prebuilt {so} (no build step)", flush=True)
+    except Exception as exc:  # fall back to gsplat's own JIT path
+        _sys.modules.pop("gsplat.csrc", None)
+        print(f"[train] gsplat CUDA: prebuilt module did not load ({exc}); gsplat will build it", flush=True)
+
+
+_preload_gsplat()
+
 from nerfstudio.configs.method_configs import method_configs
 from nerfstudio.data.dataparsers.nerfstudio_dataparser import NerfstudioDataParserConfig
 
@@ -208,7 +238,65 @@ print("dataparser:", cfg.pipeline.datamanager.dataparser, flush=True)
 cfg.save_config()
 trainer = cfg.setup(local_rank=0, world_size=1)
 trainer.setup()
+
+# ---- progress log: one "[train]" line every LOG_EVERY steps -------------------
+# nerfstudio's own console output is a live table that is useless in a batch
+# log, so time the steps ourselves. Trainer.train() calls
+# self.train_iteration(step); an instance attribute wraps it without touching
+# nerfstudio.
+import os
+import time
+
+LOG_EVERY = max(1, int(os.environ.get("NM_LOG_EVERY", "250")))
+try:
+    import torch
+    gpu = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
+except Exception:
+    gpu = "?"
+try:
+    cams = trainer.pipeline.datamanager.train_dataset.cameras
+    size = f"{int(cams.width[0])}x{int(cams.height[0])}"
+    nimg = len(cams)
+except Exception:
+    size, nimg = "?", "?"
+print(f"[train] start: {ITERS} steps, {nimg} images at {size} (res scale {RES}), GPU {gpu}", flush=True)
+print("[train] setting up gsplat CUDA code before the first step "
+      "(seconds with the prebuilt cache, 10-20 min when it has to compile)", flush=True)
+
+_orig_iter = trainer.train_iteration
+_t = {"start": time.time(), "last": time.time(), "last_step": 0}
+
+
+def _timed_iteration(step):
+    out = _orig_iter(step)
+    done = step + 1
+    if done == 1:
+        # gsplat builds/loads its CUDA code on the first rasterisation.
+        print(f"[train] first step after {(time.time() - _t['start']) / 60:.1f} min "
+              f"(includes gsplat CUDA setup)", flush=True)
+        _t["start"], _t["last"], _t["last_step"] = time.time(), time.time(), 1
+        return out
+    if done % LOG_EVERY == 0 or done == ITERS or done == 50:
+        now = time.time()
+        span = max(1, done - _t["last_step"])
+        per = (now - _t["last"]) / span
+        avg = (now - _t["start"]) / done
+        eta = (ITERS - done) * per
+        extra = ""
+        try:
+            extra = f", {int(trainer.pipeline.model.num_points):,} gaussians"
+        except Exception:
+            pass
+        print(f"[train] step {done}/{ITERS} ({100 * done / ITERS:.0f}%): {per:.3f} s/step now, "
+              f"{avg:.3f} avg, elapsed {(now - _t['start']) / 60:.1f} min, "
+              f"ETA {eta / 60:.1f} min{extra}", flush=True)
+        _t["last"], _t["last_step"] = now, done
+    return out
+
+
+trainer.train_iteration = _timed_iteration
 trainer.train()
+print(f"[train] done in {(time.time() - _t['start']) / 60:.1f} min", flush=True)
 print("TRAIN_DONE", flush=True)
 '''
 
@@ -227,13 +315,38 @@ def train() -> Path:
     env["MAX_JOBS"] = os.environ.get("NM_MAX_JOBS", "1")
     env["TORCH_CUDA_ARCH_LIST"] = "7.5"          
     env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=6 * 3600,
-                       env=env)
-    log(f"train exit {r.returncode}")
-    log((r.stdout or "")[-600:])
-    if r.returncode != 0 or "TRAIN_DONE" not in (r.stdout or ""):
-        tail = (r.stderr or "")[-3000:] + (r.stdout or "")[-1500:]
-        raise SystemExit(f"training failed (exit {r.returncode}):\n{tail}")
+    # Stream the trainer's output: "[train]" progress lines go straight to the
+    # kernel log (visible live with `kaggle kernels logs`), everything is kept
+    # in train_stdout.log, and the tail is reported if training fails.
+    from collections import deque
+    tail: deque[str] = deque(maxlen=120)
+    saw_done = False
+    full_log = SCRATCH / "train_stdout.log"
+    t_start = time.time()
+    with open(full_log, "w", encoding="utf-8") as fh:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1, env=env)
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            fh.write(line)
+            tail.append(line)
+            if line.startswith("[train]"):
+                log(line.rstrip())
+            if "TRAIN_DONE" in line:
+                saw_done = True
+            if time.time() - t_start > 6 * 3600:
+                proc.kill()
+                log("train: 6 h limit reached, stopping")
+                break
+        rc = proc.wait()
+    log(f"train exit {rc}")
+    try:
+        OUT.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(full_log, OUT / "train_stdout.log")
+    except Exception:
+        pass
+    if rc != 0 or not saw_done:
+        raise SystemExit(f"training failed (exit {rc}):\n{''.join(tail)[-4000:]}")
     configs = sorted(NS_OUT.glob("capture/splatfacto/*/config.yml"))
     if not configs:
         raise SystemExit("no config.yml found after training")
@@ -253,6 +366,35 @@ import sys
 from pathlib import Path
 
 import torch
+
+# ---- prebuilt gsplat: hand the compiled module to gsplat directly -------------
+# gsplat.cuda._backend first tries `from gsplat import csrc`; only if that fails
+# does it JIT-compile through torch's ninja build, which can decide a restored
+# build dir is stale and recompile for ~30 min. Registering our compiled
+# gsplat_cuda.so as gsplat.csrc skips that path entirely.
+def _preload_gsplat():
+    import importlib.machinery
+    import importlib.util
+    import os as _os
+    import sys as _sys
+    ext = _os.environ.get("TORCH_EXTENSIONS_DIR")
+    so = _os.path.join(ext, "gsplat_cuda", "gsplat_cuda.so") if ext else ""
+    if not so or not _os.path.exists(so):
+        return
+    try:
+        import torch  # noqa: F401  (libtorch must be loaded before the extension)
+        loader = importlib.machinery.ExtensionFileLoader("gsplat_cuda", so)
+        spec = importlib.util.spec_from_loader("gsplat_cuda", loader, origin=so)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        _sys.modules["gsplat.csrc"] = mod
+        print(f"[train] gsplat CUDA: using prebuilt {so} (no build step)", flush=True)
+    except Exception as exc:  # fall back to gsplat's own JIT path
+        _sys.modules.pop("gsplat.csrc", None)
+        print(f"[train] gsplat CUDA: prebuilt module did not load ({exc}); gsplat will build it", flush=True)
+
+
+_preload_gsplat()
 
 _orig_load = torch.load
 
@@ -308,6 +450,99 @@ def convert(ply: Path) -> None:
     log(f"splat-convert exit {r.returncode}")
     if r.returncode != 0:
         raise SystemExit(f"splat-convert failed:\n{(r.stderr or '')[-2000:]}")
+
+
+# ---- prebuilt gsplat --------------------------------------------------------
+# gsplat compiles its CUDA code the first time it runs (10-20 min on Kaggle with
+# MAX_JOBS=1). The official pre-compiled wheels only cover older Python/torch
+# combinations than Kaggle's image, so instead we keep our OWN prebuilt copy:
+# after a run compiles it, the build folder is saved to out/gsplat_cache/, the
+# local scripts upload it as the dataset <user>/namma-gsplat-cache, and later
+# runs restore it before training. A fingerprint (Python, torch, CUDA, gsplat,
+# GPU arch) guards it: if Kaggle updates its image, the cache is ignored and
+# gsplat compiles as before (then a fresh cache is saved).
+TORCH_EXT = SCRATCH / "torch_ext"
+CACHE_META = "gsplat-cache.json"
+CACHE_TAR = "gsplat-cache.tar.gz"
+
+
+def gsplat_fingerprint() -> dict:
+    code = ("import json, sys, importlib.metadata as m, torch;"
+            "print(json.dumps({'python': sys.version.split()[0], 'torch': torch.__version__,"
+            " 'cuda': torch.version.cuda, 'gsplat': m.version('gsplat'), 'arch': '7.5'}))")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    try:
+        return json.loads((r.stdout or "").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {}
+
+
+def restore_gsplat_cache() -> bool:
+    """Point torch's extension builds at TORCH_EXT and fill it from a matching cache."""
+    os.environ["TORCH_EXTENSIONS_DIR"] = str(TORCH_EXT)
+    TORCH_EXT.mkdir(parents=True, exist_ok=True)
+    fp = gsplat_fingerprint()
+    for meta in sorted(INPUT.rglob(CACHE_META)):
+        try:
+            saved = json.loads(meta.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        if not (fp and saved.get("fingerprint") == fp):
+            log(f"[train] gsplat cache in {meta.parent} is for {saved.get('fingerprint')}, "
+                f"this machine is {fp}; compiling instead")
+            continue
+        if _unpack_gsplat_cache(meta.parent):
+            # Outputs must look newer than gsplat's freshly pip-installed
+            # sources, or ninja decides to rebuild everything.
+            now = time.time()
+            for f in TORCH_EXT.rglob("*"):
+                if f.is_file():
+                    os.utime(f, (now, now))
+            log(f"[train] prebuilt gsplat restored ({fp.get('gsplat')}, torch {fp.get('torch')}) "
+                f"-- no CUDA compile this run")
+            return True
+        log(f"[train] gsplat cache in {meta.parent} matches but holds no gsplat_cuda build; "
+            f"compiling instead")
+    log("[train] no prebuilt gsplat for this machine yet: compiling once (10-20 min); "
+        "it is saved for the next runs")
+    return False
+
+
+def _unpack_gsplat_cache(folder: Path) -> bool:
+    """Fill TORCH_EXT from a cache dataset folder.
+
+    Kaggle unpacks archives uploaded to a dataset, so the build can arrive as
+    the .tar.gz file itself OR as an already extracted folder (sometimes named
+    like the archive). Accept both: a tarball is extracted, an extracted
+    gsplat_cuda/ folder (wherever it sits) is copied.
+    """
+    tar = folder / CACHE_TAR
+    if tar.is_file():
+        with tarfile.open(tar) as tf:
+            try:
+                tf.extractall(TORCH_EXT, filter="data")
+            except TypeError:  # Python < 3.12
+                tf.extractall(TORCH_EXT)
+        return any(TORCH_EXT.rglob("gsplat_cuda*.so"))
+    for so in sorted(folder.rglob("gsplat_cuda*.so")):
+        dst = TORCH_EXT / so.parent.name
+        shutil.copytree(so.parent, dst, dirs_exist_ok=True)
+        return True
+    return False
+
+
+def save_gsplat_cache() -> None:
+    if not any(TORCH_EXT.rglob("*.so")):
+        return
+    dst = OUT / "gsplat_cache"
+    dst.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(dst / CACHE_TAR, "w:gz") as tf:
+        tf.add(TORCH_EXT, arcname=".")
+    (dst / CACHE_META).write_text(json.dumps({
+        "fingerprint": gsplat_fingerprint(),
+        "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }, indent=2), encoding="utf-8")
+    log(f"[train] saved prebuilt gsplat for next runs: {(dst / CACHE_TAR).stat().st_size / 1e6:.1f} MB")
 
 
 def collect() -> None:
@@ -389,7 +624,14 @@ def main() -> None:
             ns_version = ensure_nerfstudio()
             log(f"nerfstudio {ns_version}")
             check_cuda()
+            had_cache = restore_gsplat_cache()
             config = train()
+            if not had_cache:
+                try:
+                    save_gsplat_cache()
+                except Exception:
+                    log("saving the gsplat cache failed (training result unaffected):\n"
+                        + traceback.format_exc())
             ply = export_splat(config)
             shutil.copy2(ply, OUT / "splat.ply")
             convert(ply)

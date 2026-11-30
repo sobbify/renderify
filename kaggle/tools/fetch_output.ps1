@@ -16,6 +16,23 @@ $env:PYTHONUTF8 = '1'
 
 $ref = "$NammaUser/" + ($Name -replace '_', '-')
 
+# While watching, print new progress lines from the running kernel's log:
+# the kernel's own "[HH:MM:SS] ..." stage lines and the trainer's "[train] ..."
+# step timings. Needs a Kaggle CLI with `kernels logs` (2.x); older CLIs just
+# show nothing extra.
+$script:seenLog = New-Object 'System.Collections.Generic.HashSet[string]'
+function Show-NewLogLines {
+    $ErrorActionPreference = 'Continue'
+    $text = (kaggle kernels logs $ref 2>$null | Out-String)
+    $ErrorActionPreference = 'Stop'
+    if (-not $text) { return }
+    $text = $text -replace '\\n', "`n"
+    foreach ($m in [regex]::Matches($text, '\[(?:\d\d:\d\d:\d\d|train)\][^"\\\r\n]*')) {
+        $line = $m.Value.TrimEnd()
+        if ($script:seenLog.Add($line)) { Write-Host "  kaggle | $line" }
+    }
+}
+
 if ($Watch) {
     $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
     while ((Get-Date) -lt $deadline) {
@@ -30,6 +47,7 @@ if ($Watch) {
         }
         $ErrorActionPreference = 'Stop'
 
+        Show-NewLogLines
         if ($status -match 'COMPLETE') { Write-Host 'kernel complete'; break }
         if ($status -match 'ERROR|CANCELLED') {
 
